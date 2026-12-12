@@ -1,6 +1,8 @@
 # Use Hikari from your phone
 
-The phone browser connects to a small Hikari server on this computer. The server serves the web app and keeps the Hermes credential on the computer; it forwards chat requests to local Hermes and starts local TTS on demand. Keep this computer awake and online while using Hikari from the phone.
+The phone connects to a private Hikari server on this computer. It serves the app, forwards chat, and starts Japanese TTS on demand. Desktop connection settings and memory are separate from the phone.
+
+Run `npm run start:web` for local oMLX (default model alias `Qwen4`). Override `HIKARI_OMLX_MODEL`, `HIKARI_OMLX_URL` and `HIKARI_OMLX_TOKEN` on the server as needed. The default local endpoint can use the installed oMLX key. For ChatGPT, sign in using `codex login` on the host and run `HIKARI_CHAT_PROVIDER=codex npm run start:web`. Set `HIKARI_CODEX_MODEL` to select a model. This sends phone dialogue, greetings, selected images and memory to ChatGPT. Use `HIKARI_CHAT_PROVIDER=hermes npm run start:web` for the original Hermes-only mode.
 
 ## First setup
 
@@ -13,15 +15,15 @@ tailscale serve --bg 3000
 tailscale serve status
 ```
 
-This computer's configured HTTPS address is `https://node.tailb3abce.ts.net`. The start command sets it as the allowed browser origin automatically; set `HIKARI_PUBLIC_ORIGIN` to override it on another host. The server reads `HIKARI_Hermes_TOKEN` when set, or the gateway token from `~/.Hermes/Hermes.json` otherwise:
+This computer's configured HTTPS address is `https://node.tailb3abce.ts.net`. The start command sets it as the allowed browser origin automatically; set `HIKARI_PUBLIC_ORIGIN` to override it on another host. The server reads `HIKARI_HERMES_TOKEN` when set, or the gateway token from `~/.hermes/profiles/hikari/.env` otherwise:
 
 ```sh
-# Only needed if the token is not already in ~/.Hermes/Hermes.json:
-# export HIKARI_Hermes_TOKEN='your-local-Hermes-token'
+# Only needed if the token is not already in ~/.hermes/profiles/hikari/.env:
+# export HIKARI_HERMES_TOKEN='your-local-Hermes-token'
 npm run start:web
 ```
 
-`npm run start:web` builds the web app into `dist-web` and starts the Hikari server on `127.0.0.1:3000`. Keep this terminal running. Hermes must be running on this computer at `127.0.0.1:8643`. The Hikari server starts its TTS service lazily when the first speech request arrives. The Hermes token belongs in the server process environment or its local Hermes config only; do not put it in a `VITE_` variable or `.env.web`, because Vite variables can be included in browser code. `HIKARI_PUBLIC_ORIGIN` accepts comma-separated exact origins if you need to allow more than one.
+`npm run start:web` builds the web app into `dist-web` and starts the Hikari server on `127.0.0.1:3000`. Keep this terminal running. For agent tasks, run Hermes on this computer at `127.0.0.1:8643`. The Hikari server starts its TTS service lazily when the first speech request arrives. The Hermes token belongs in the server process environment or its local Hermes config only; do not put it in a `VITE_` variable or `.env.web`, because Vite variables can be included in browser code. `HIKARI_PUBLIC_ORIGIN` accepts comma-separated exact origins if you need to allow more than one.
 
 If the `tailscale` command in Terminal is connected to a different or unavailable daemon on macOS, use the CLI bundled with the Tailscale app after opening and signing in to that app:
 
@@ -36,7 +38,7 @@ On the phone, open the HTTPS address from `tailscale serve status`. You can add 
 
 The loading GIF covers the app throughout avatar loading and startup, with only the loading status label visible above it. Once chat is ready, the loading label disappears and the GIF overlay fades out smoothly over one second to reveal the app. Send becomes available when the overlay clears. Drafts typed during startup are retained. Your first Send takes priority over an unfinished greeting, including a greeting waiting for audio permission or TTS. Sending status appears beside the draft, and startup failures offer Reload. The server compresses avatar, animation, and app downloads losslessly for faster phone loading.
 
-The web entry point imports the Electron renderer directly, so phone and desktop share the response protocol, bilingual captions, Japanese voice sequencing, facial expressions, local attention, and enabled animation settings. The browser settings use the same tab navigation and close/Escape behavior: General includes speaking speed, eye-follow angle, a touch/pointer gaze switch, and Reset view; Motion includes the browser-safe animation and expression controls; Lighting adjusts all five lights. Speed, gaze, motion, and lighting preferences persist in this browser. Reset view restores the phone camera after zooming or panning.
+The web entry point imports the Electron renderer directly, so phone and desktop share the response protocol, Japanese captions, Japanese voice sequencing, facial expressions, local attention, and enabled animation settings. The browser settings use the same tab navigation and close/Escape behavior: General includes speaking speed, eye-follow angle, a touch/pointer gaze switch, and Reset view; Motion includes the browser-safe animation and expression controls; Lighting adjusts all five lights. Speed, gaze, motion, and lighting preferences persist in this browser. Reset view restores the phone camera after zooming or panning.
 
 Use the ?“· button beside Send to choose a photo or screenshot from the phone's image picker. The selection is resized and converted to JPEG locally, shown as a removable draft, and sent only when you press Send. An image can be sent without typed text. Failed sends retain the draft for retry; successful sends clear it. Each request accepts one JPEG up to 2 MB; source files must be under 20 MB. Image understanding requires a vision-capable model configured in Hermes. Later conversation turns retain a text note and history thumbnail rather than retransmitting the image. Settings and history sit above the enlarged composer when the keyboard is closed. Opening the software keyboard lifts only the composer; the avatar, backdrop, and other controls stay in place.
 

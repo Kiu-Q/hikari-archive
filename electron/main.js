@@ -1,3 +1,6 @@
+import { codexAccount, codexChat } from '../shared/codex-provider.js';
+import { fetchLocalChat } from '../shared/local-chat.js';
+import { readDirectChat } from '../shared/direct-chat.js';
 import { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -228,18 +231,29 @@ function isMainRenderer(event) {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 }
 
-const hermesRequests = new Map();
-ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessionId } = {}) => {
+ipcMain.handle('codex:account', (event, login) => {
+  if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid renderer');
+  return codexAccount(login === true ? url => shell.openExternal(url) : undefined);
+});
+
+const chatRequests = new Map();
+ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessionId, direct } = {}) => {
   if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame
-    || typeof id !== 'string' || id.length !== 36 || hermesRequests.has(id)) {
+    || typeof id !== 'string' || id.length !== 36 || chatRequests.has(id)) {
     throw new TypeError('Invalid Hermes chat request');
   }
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
-  hermesRequests.set(id, controller);
+  chatRequests.set(id, controller);
   const cancel = () => controller.abort();
   event.sender.once('destroyed', cancel);
   try {
+    if (direct) {
+      const onDelta = delta => event.senderFrame?.send('chat:delta', id, delta);
+      if (direct === 'codex') return await codexChat(body.messages, { signal, model: body.model, onDelta });
+      const response = await fetchLocalChat(body.messages, { url: gatewayUrl, token, model: body.model, signal });
+      return await readDirectChat(response, onDelta);
+    }
     // Keep the deadline active through the response body as well as the headers.
     const response = await fetchHermesChat(body, { gatewayUrl, token, sessionId, signal }, fetch, 'error');
     return await serializeChatResponse(response);
@@ -247,18 +261,19 @@ ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessi
     if (signal.aborted) throw signal.reason;
     if (error.message !== 'fetch failed') throw error;
     const detail = error.cause?.code || error.cause?.message;
+    if (direct) throw new Error('Could not connect to oMLX. Check Settings → Connection.');
     const destination = new URL(gatewayUrl.trim().replace(/^ws/i, 'http')).origin;
     throw new Error(`Could not connect to Hermes at ${destination}${detail ? ` (${detail})` : ''}`, { cause: error });
   } finally {
     controller.abort();
     event.sender.removeListener('destroyed', cancel);
-    hermesRequests.delete(id);
+    chatRequests.delete(id);
   }
 });
 
 ipcMain.on('hermes:cancel-chat', (event, id) => {
   if (isMainRenderer(event) && event.senderFrame === event.sender.mainFrame) {
-    hermesRequests.get(id)?.abort();
+    chatRequests.get(id)?.abort();
   }
 });
 

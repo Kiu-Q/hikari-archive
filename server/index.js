@@ -1,3 +1,5 @@
+import { codexChat } from '../shared/codex-provider.js';
+import { fetchLocalChat } from '../shared/local-chat.js';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { createReadStream } from 'node:fs';
@@ -416,6 +418,7 @@ export function createHikariServer(options = {}) {
   if (typeof fetchImpl !== 'function') throw new TypeError('A fetch implementation is required');
 
   const tokenPromise = getToken(options);
+  const direct = options.direct;
   const createdTtsService = !options.ttsService;
   const ttsService = options.ttsService ?? (options.createTtsService ?? createLocalTtsService)(options.ttsOptions ?? {});
   if (!ttsService || typeof ttsService.synthesize !== 'function') throw new TypeError('A TTS service with synthesize() is required');
@@ -443,12 +446,13 @@ export function createHikariServer(options = {}) {
     ]);
     sendJson(response, 200, {
       ok: !isClosing,
+      ...(direct ? { direct: direct.provider || 'omlx' } : {}),
       hermes: { configured: Boolean(token), reachable: Boolean(hermesReachable) },
       tts: { configured: true, reachable: Boolean(ttsReachable) }
     });
   }
 
-  async function handleChat(request, response) {
+  async function handleChat(request, response, useDirect) {
     if (activeChats >= maxConcurrentChats) {
       sendJson(response, 503, errorBody('Chat service is busy'));
       return;
@@ -461,8 +465,12 @@ export function createHikariServer(options = {}) {
       let parsed;
       try { parsed = JSON.parse(body.toString('utf8')); } catch { throw Object.assign(new Error('Request body must be JSON'), { statusCode: 400 }); }
       const messages = validateChatRequest(parsed);
-      const token = await tokenPromise;
-      if (!token) {
+      if (useDirect && !direct) {
+        sendJson(response, 503, errorBody('Direct chat is not configured'));
+        return;
+      }
+      const token = useDirect ? null : await tokenPromise;
+      if (!useDirect && !token) {
         sendJson(response, 503, errorBody('Hermes is not configured'));
         return;
       }
@@ -478,6 +486,40 @@ export function createHikariServer(options = {}) {
       response.once('close', abortUpstream);
 
       try {
+        if (useDirect) {
+          if (direct.provider === 'codex') {
+            response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+            let emitted = false;
+            const onDelta = content => {
+              emitted = true;
+              const event = { choices: [{ delta: { content } }] };
+              response.write('data: ' + JSON.stringify(event) + '\n\n');
+            };
+            const result = await codexChat(messages, { model: direct.model, signal: upstreamController.signal, onDelta });
+            if (!emitted) onDelta(result.content);
+            response.end('data: [DONE]\n\n');
+            return;
+          }
+          const upstream = await fetchLocalChat(messages, { ...direct, signal: upstreamController.signal }, fetchImpl);
+          if (!upstream.ok || !upstream.body) {
+            sendJson(response, upstream.ok ? 502 : upstream.status, errorBody('oMLX request failed'));
+            return;
+          }
+          const streaming = upstream.headers.get('content-type')?.includes('text/event-stream');
+          response.writeHead(200, {
+            'content-type': streaming ? 'text/event-stream' : 'application/json',
+            'cache-control': 'no-store',
+          });
+          let bytes = 0;
+          await pipeline(upstream.body, async function* bounded(source) {
+            for await (const chunk of source) {
+              bytes += chunk.byteLength;
+              if (bytes > MAX_UPSTREAM_BODY_BYTES) throw new Error('Reply too large');
+              yield chunk;
+            }
+          }, response);
+          return;
+        }
         const sessionId = request.headers['x-hermes-session-id'];
         const headers = {
           'content-type': 'application/json',
@@ -517,6 +559,11 @@ export function createHikariServer(options = {}) {
         const upstreamSessionId = upstream.headers.get('x-hermes-session-id');
         sendJson(response, 200, value, upstreamSessionId ? { 'X-Hermes-Session-Id': upstreamSessionId } : {});
       } catch {
+        if (response.headersSent) return response.destroy();
+        if (useDirect) {
+          if (!response.destroyed) sendJson(response, timedOut ? 504 : 502, errorBody('oMLX unavailable'));
+          return;
+        }
         if (timedOut) sendJson(response, 504, errorBody('Hermes request timed out'));
         else if (!response.destroyed) sendJson(response, 502, errorBody('Hermes is unavailable'));
       } finally {
@@ -640,7 +687,7 @@ export function createHikariServer(options = {}) {
           await handleHealth(response);
           return;
         }
-        if (pathname === '/api/chat' || pathname === '/api/tts') {
+        if (pathname === '/api/chat' || pathname === '/api/direct' || pathname === '/api/tts') {
           const origin = request.headers.origin;
           const allowed = checkOrigin(request, allowedOrigins);
           if (!allowed) {
@@ -670,7 +717,7 @@ export function createHikariServer(options = {}) {
             sendJson(response, 415, errorBody('Content-Type must be application/json'));
             return;
           }
-          if (pathname === '/api/chat') await handleChat(request, response);
+          if (pathname !== '/api/tts') await handleChat(request, response, pathname === '/api/direct');
           else await handleTts(request, response);
           return;
         }
@@ -729,7 +776,13 @@ const modulePath = fileURLToPath(import.meta.url);
 const isDirectExecution = process.argv[1] && path.resolve(process.argv[1]) === modulePath;
 
 if (isDirectExecution) {
-  const app = createHikariServer();
+  const provider = process.env.HIKARI_CHAT_PROVIDER || 'omlx';
+  if (!['hermes', 'omlx', 'codex'].includes(provider)) throw new Error('Invalid HIKARI_CHAT_PROVIDER');
+  const direct = provider === 'omlx' ? {
+    provider, model: process.env.HIKARI_OMLX_MODEL,
+    url: process.env.HIKARI_OMLX_URL, token: process.env.HIKARI_OMLX_TOKEN,
+  } : provider === 'codex' ? { provider, model: process.env.HIKARI_CODEX_MODEL } : null;
+  const app = createHikariServer({ direct });
   app.listen().then((address) => {
     const displayHost = address.address.includes(':') ? `[${address.address}]` : address.address;
     process.stdout.write(`Hikari web server listening at http://${displayHost}:${address.port}\n`);

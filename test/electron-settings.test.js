@@ -1,3 +1,5 @@
+import { DEFAULT_PERSONA } from '../electron/companion.js';
+import { DEFAULT_CHAT_URL, DEFAULT_CHAT_MODEL } from '../shared/direct-chat.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -31,7 +33,7 @@ function harness(saved = {}, { browser = false } = {}) {
     });
   }
   const context = vm.createContext({
-    THREE, ATTENTION_CONFIG, VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES, EYE_FOLLOW_STORAGE_KEY: 'electron_eye_follow_degrees',
+    DEFAULT_PERSONA, DEFAULT_CHAT_URL, DEFAULT_CHAT_MODEL, THREE, ATTENTION_CONFIG, VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES, EYE_FOLLOW_STORAGE_KEY: 'electron_eye_follow_degrees',
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     document: { getElementById: id => elements.get(id), addEventListener() {} },
     window: { electronAPI: browser ? undefined : {}, _internalLipSync: { setSpeakingSpeed: speed => speeds.push(speed) } },

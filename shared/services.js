@@ -1,3 +1,5 @@
+import { readDirectChat } from './direct-chat.js';
+
 const MAX_TEXT_LENGTH = 500;
 const MAX_ERROR_BYTES = 1_024;
 const MAX_HEALTH_BYTES = 64 * 1_024;
@@ -177,7 +179,7 @@ function normalizeNativeTtsResult(result) {
   return { audio, durationSeconds, sampleRate, channels, voice: 'custom_voice' };
 }
 
-function makeRequestController(signal, timeoutMs, activeControllers) {
+function makeRequestController(signal, timeoutMs, activeControllers, service = 'TTS') {
   const controller = new AbortController();
   activeControllers.add(controller);
   const abortFromCaller = () => controller.abort(signal?.reason);
@@ -185,7 +187,7 @@ function makeRequestController(signal, timeoutMs, activeControllers) {
   else signal?.addEventListener('abort', abortFromCaller, { once: true });
 
   const timer = timeoutMs > 0
-    ? setTimeout(() => controller.abort(serviceError('TTS request timed out', { code: 'TTS_TIMEOUT' })), timeoutMs)
+    ? setTimeout(() => controller.abort(serviceError(service + ' request timed out', { code: service.toUpperCase() + '_TIMEOUT' })), timeoutMs)
     : null;
   return {
     signal: controller.signal,
@@ -395,8 +397,36 @@ export function createServices({
       }
       return httpTts.synthesize(request, options);
     },
+    async directChat(messages, { provider, url, model, token, signal, onDelta } = {}) {
+      const controller = makeRequestController(signal, CHAT_TIMEOUT_MS, chatControllers, 'Chat');
+      const id = globalThis.crypto.randomUUID();
+      const cancel = () => electronAPI?.hermes?.cancelChat(id);
+      try {
+        controller.signal.throwIfAborted();
+        if (isElectron) {
+          controller.signal.addEventListener('abort', cancel, { once: true });
+          const result = await electronAPI.directChat(id, { messages, model },
+            { provider, gatewayUrl: url, token }, delta => {
+              if (!controller.signal.aborted) onDelta?.(delta);
+            });
+          controller.signal.throwIfAborted();
+          return result;
+        }
+        const response = await fetchImpl('/api/direct', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal, body: JSON.stringify({ messages }),
+        });
+        return await readDirectChat(response, onDelta);
+      } catch (error) {
+        controller.signal.throwIfAborted();
+        throw error;
+      } finally {
+        controller.signal.removeEventListener('abort', cancel);
+        controller.dispose();
+      }
+    },
     async chat(input, { gatewayUrl, token, signal, sessionId } = {}) {
-      const requestController = makeRequestController(signal, CHAT_TIMEOUT_MS, chatControllers);
+      const requestController = makeRequestController(signal, CHAT_TIMEOUT_MS, chatControllers, 'Chat');
       try {
         if (typeof electronAPI?.hermes?.chat === 'function') {
           const { body } = createChatRequest(input, sessionId);
@@ -438,7 +468,7 @@ export function createServices({
       if (isElectron) {
         throw serviceError('Health checks are available in the browser client', { code: 'UNSUPPORTED_CAPABILITY' });
       }
-      const requestController = makeRequestController(signal, HEALTH_TIMEOUT_MS, healthControllers);
+      const requestController = makeRequestController(signal, HEALTH_TIMEOUT_MS, healthControllers, 'Health');
       try {
         const response = requireResponse(await fetchImpl('/api/health', {
           method: 'GET',

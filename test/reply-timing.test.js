@@ -70,3 +70,22 @@ test('identical replies still retain their individual request timing', () => {
   assert.equal(h.recorder.consume('same'), a);
   assert.equal(h.recorder.consume('same'), b);
 });
+
+test('direct first-phrase synthesis overlapping generation is counted once', () => {
+  const h = harness();
+  const trace = h.recorder.begin('conversation', 'omlx');
+  const endChat = trace.span('agent_http', 0);
+  h.at(20);
+  const endAudio = trace.span('audio_render', 0);
+  h.at(100);
+  endChat();
+  trace.responseReady('reply', { prompt_tokens: 749 });
+  h.at(120);
+  endAudio();
+  h.at(135);
+  trace.speechStarted();
+  const record = h.recorder.getRecords()[0];
+  assert.equal(record.overlapMs, 80);
+  assert.equal(record.otherWaitingMs, 15);
+  assert.equal(record.tokens.prompt_tokens, 749);
+});

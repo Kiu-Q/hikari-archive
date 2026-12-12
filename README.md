@@ -34,16 +34,17 @@
 
 > Heavily inspired by [Project-AIRI](https://www.youtube.com/@Neurosama)
 
-> [!NOTE]
->
-> Hikari Archive is designed to work with the Hermes Agent Gateway for AI agent communication.
->
-> Make sure you have Hermes installed and running before using Hikari Archive.
+## Conversation providers
 
-> [!TIP]
-> Hikari Archive supports both Electron desktop and Web/Mobile versions with a shared codebase.
->
-> Use the Electron version for desktop applications with window management, or the Web version for private phone access via Tailscale. See the [phone setup guide](docs/phone-web.md) for the local server, Japanese TTS, and HTTPS setup.
+Choose **Settings → Connection → Conversation provider**, then **Save Connection**.
+
+- **oMLX** is the desktop default. The local endpoint is `http://127.0.0.1:8000/v1/chat/completions` with the model alias `Qwen4`. For this exact endpoint the host can read the local oMLX key from `~/.omlx/settings.json`. For other endpoints enter the model and key explicitly. Speech synthesis has its own settings.
+- **Codex** uses the installed Codex CLI and its ChatGPT login. Select **Sign in with ChatGPT** if needed. Leave the model blank to use the CLI default. Set `HIKARI_CODEX_BIN` if the CLI is outside PATH and the usual Homebrew locations. Hikari sends the current message, selected images, recent dialogue and saved notes to ChatGPT. Automatic desktop observations, startup greetings and touch reactions use local oMLX.
+- **Hermes** sends all requests through the original gateway. In either of the other modes use `/agent check my calendar` for a task or `/chat ...` to force a normal reply. A small set of explicit search and computer requests also routes to Hermes. Tasks use the separate `hikari-tasks` session. Configure the Hermes gateway and token for these requests.
+
+**Character and memory** lets you edit the character, user facts and shared memories. Say `記住我喜歡貓`, or use `/remember ...` and `/relationship ...` to save notes after a successful conversation. Recent dialogue is local to each browser or desktop profile, limited to 12 pairs and 5,000 characters. Only direct conversations enter this history. Attached images are omitted. Use **Clear recent conversations** to reset the dialogue, and edit the notes separately. The character prompt is editable and independent of Hermes.
+
+For private phone access see the [phone setup guide](docs/phone-web.md).
 
 > [!WARNING]
 > **This project is heavily vibe-coded**
@@ -75,7 +76,7 @@ Hikari Archive brings virtual characters to life with:
 - **Facial Expressions**: Apply expressions like happy, sad, angry, surprised, and more
 - **Automatic Systems**: Natural blinking, eye saccade, and random idle animations
 - **Touch Interaction**: Click/touch on model to trigger agent responses
-- **AI Integration**: WebSocket communication with Hermes agent gateway for AI interactions
+- **AI Integration**: Streamed oMLX or Codex dialogue and optional Hermes task execution
 - **Cross-Platform**: Runs on Electron desktop and Web browsers with mobile support
 
 > **Developer's Words:**
@@ -99,7 +100,7 @@ Hikari Archive brings virtual characters to life with:
 Hikari Archive is capable of running on:
 - **Desktop**: Native Electron application with window dragging, local file access, and system integration
 - **Web/Mobile**: Browser-based version with touch controls, responsive design, and remote access via Tailscale
-- **Shared Codebase**: Core logic (VRM rendering, animations, WebSocket) is shared between both versions
+- **Shared Codebase**: Core logic (VRM rendering, animations, chat) is shared between both versions
 
 > [!NOTE]
 >
@@ -130,7 +131,7 @@ Capable of
 - [x] Communication
   - [x] Lip sync system (English + Chinese)
   - [x] Speaking bubble UI
-  - [x] WebSocket integration with Hermes
+  - [x] Hermes HTTP integration
   - [x] Conversation history panel
   - [ ] Stream messages to Hermes channels (Telegram, WhatsApp, etc.)
   - [ ] Enhanced lip sync

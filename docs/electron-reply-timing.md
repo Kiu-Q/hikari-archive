@@ -7,6 +7,8 @@ Snapshots are logged when the response arrives, when speech actually starts,
 and when presentation ends. The latest 200 requests are saved locally across
 restarts; timing records contain no prompts, replies, images, tokens or audio.
 
+The provider field identifies oMLX, Codex or Hermes. For direct chat, `marks.first_content` measures the first visible text delta. When usage is available, `tokens` contains token counts. The first complete speech phrase may start synthesis before the JSON command finishes. The player waits for validation and synchronizes expressions and animations to audio playback. `overlapMs` measures the time spent generating and synthesizing concurrently. Add this overlap back when subtracting both durations to calculate residual waiting.
+
 The start is immediately before the first HTTP call. The endpoint is the first
 native audio `playing` event, rather than synthesis completion or calling `play()`.
 Time before the HTTP call (such as waiting to send) is outside this measurement.
@@ -17,7 +19,7 @@ Time before the HTTP call (such as waiting to send) is outside this measurement.
 - `firstAgentReplyMs` and `repairHttpMs`: initial HTTP duration and repair HTTP durations.
 - `audioRenderingMs`: first chunk's synthesis-service call → audio bytes ready.
   Includes service queue/IPC/transport, not just internal TTS engine computation.
-- `otherWaitingMs`: total minus agent HTTP and first chunk audio rendering.
+- `otherWaitingMs`: total minus the union of the agent HTTP and first audio rendering intervals.
   Includes parsing, startup readiness, queues, animation loading, audio setup,
   volume setup and waiting for playback to start.
 - `waitsMs`: measured command/speech queues, animation preparation, audio setup,

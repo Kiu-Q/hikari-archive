@@ -3,6 +3,18 @@ const { contextBridge, ipcRenderer } = require('electron');
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
 contextBridge.exposeInMainWorld('electronAPI', {
+  codexAccount: login => ipcRenderer.invoke('codex:account', login),
+  async directChat(id, body, options, onDelta) {
+    const listener = (_event, requestId, delta) => {
+      if (requestId === id) onDelta(delta);
+    };
+    ipcRenderer.on('chat:delta', listener);
+    try {
+      return await ipcRenderer.invoke('hermes:chat', id, body, { ...options, direct: options.provider || 'omlx' });
+    } finally {
+      ipcRenderer.removeListener('chat:delta', listener);
+    }
+  },
   hermes: {
     chat: (id, body, options) => ipcRenderer.invoke('hermes:chat', id, body, options),
     cancelChat: id => ipcRenderer.send('hermes:cancel-chat', id),
