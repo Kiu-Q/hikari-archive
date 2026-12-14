@@ -1,0 +1,15 @@
+# Build and install Hikari on macOS
+
+From a cloned repository, switch to the branch you want, then run:
+
+```sh
+bash tools/build.sh
+```
+
+Run this in a normal Terminal window, not with `sudo` and not under Rosetta. On a fresh Mac, approve the Apple Command Line Tools and Homebrew prompts if they appear. The script installs missing Node, Python 3.11 and FFmpeg via Homebrew and restores the checkout's locked npm dependencies with `npm ci`. Internet access is required for a first build.
+
+The installer reads tracked files from the current working tree, including edits to those files. It does **not** pull another branch. Stage newly added source files with `git add` before building. Build files, npm downloads and intermediate helpers are isolated from the checkout. No DMG is made.
+
+After validating the packaged bundle, the script asks the running Hikari to quit and replaces only `/Applications/Hikari.app`. A failed validation restores the previous app. Success removes the temporary build files and staging backup. Open Hikari again from Applications when done. An administrator may need to approve the install if Applications is not writable. Existing settings and model files are not removed.
+
+Provider credentials and custom voice or language models are separate runtime setup; they are not bundled or logged in automatically. An ad-hoc rebuild may cause macOS to request Screen Recording or Accessibility permission again.
