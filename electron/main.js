@@ -1,3 +1,4 @@
+import { createPhoneSettings } from './phone-settings.js';
 import { telegramTransport } from './telegram-main.js';
 import { defaultSpeechUrl } from '../shared/voice-profiles.js';
 import { createServices } from '../shared/services.js';
@@ -64,14 +65,20 @@ function reveal() {
 app.on('second-instance', (_, args) => { if (!args.includes('--background')) reveal(); });
 let bot;
 const settingsPath = () => path.join(app.getPath('userData'),'telegram.enc');
-function botSettings() {
-  if (process.env.HIKARI_TELEGRAM_ENABLED === '1') return {
+const phoneSettings = createPhoneSettings({
+  requireUnlock: process.platform === 'darwin',
+  environment: () => process.env.HIKARI_TELEGRAM_ENABLED === '1' ? {
     enabled:true, owner:process.env.HIKARI_TELEGRAM_USER_ID, key:process.env.HIKARI_TELEGRAM_BOT_TOKEN,
     proactive:process.env.HIKARI_TELEGRAM_PROACTIVE === '1'
-  };
-  if (!existsSync(settingsPath())) return {};
-  return JSON.parse(safeStorage.decryptString(readFileSync(settingsPath())));
-}
+  } : null,
+  hasSaved: () => existsSync(settingsPath()),
+  read: () => JSON.parse(safeStorage.decryptString(readFileSync(settingsPath()))),
+  write(config) {
+    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw Error();
+    writeFileSync(settingsPath()+'.tmp',safeStorage.encryptString(JSON.stringify(config)),{mode:0o600});
+    renameSync(settingsPath()+'.tmp',settingsPath());
+  }
+});
 function secureHandler(name, handle) {
   ipcMain.handle(name, async (event,...args) => {
     if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame) throw Error('Invalid renderer');
@@ -81,21 +88,15 @@ function secureHandler(name, handle) {
 }
 secureHandler('core:visible',()=>mainWindow.isVisible());
 secureHandler('phone:settings',input=>{
-  let config=botSettings();
-  if (input) {
-    const key=input.key || config.key;
-    if (input.enabled && (!/^\d+:[\w-]+$/.test(key) || !/^[1-9]\d*$/.test(input.owner))) throw Error();
-    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw Error();
-    config={owner:input.owner,key,enabled:!!input.enabled,proactive:!!input.proactive};
-    writeFileSync(settingsPath()+'.tmp',safeStorage.encryptString(JSON.stringify(config)),{mode:0o600});
-    renameSync(settingsPath()+'.tmp',settingsPath());
-    if (!config.enabled) bot=null;
-  }
-  return {owner:config.owner, enabled:config.enabled, proactive:config.proactive};
+  if (input === undefined) return phoneSettings.status();
+  const state = phoneSettings.save(input);
+  if (!state.enabled) bot = null;
+  return state;
 });
+secureHandler('phone:unlock',()=>phoneSettings.unlock());
 const phoneServices = createServices();
 secureHandler('phone:start',async (speechSettings = {})=>{
-  const config=botSettings();
+  const config=phoneSettings.current();
   if (!config.enabled) return null;
   bot ??= telegramTransport({...config,voice:{speak:(input, model)=>phoneServices.synthesize(input,{
       ttsUrl: defaultSpeechUrl, ttsToken: typeof speechSettings.token === 'string' ? speechSettings.token : undefined,

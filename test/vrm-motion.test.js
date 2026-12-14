@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { AnimationMixer, Box3, LoopOnce, PerspectiveCamera, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin } from '@pixiv/three-vrm';
-import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+import { VRMAnimationLoaderPlugin } from '@pixiv/three-vrm-animation';
+import { createVRMAnimationClip } from '../electron/animation-clips.js';
 import { getDesktopAvatarFraming } from '../electron/avatar-framing.js';
 import { phonePose } from '../electron/phone-pose.js';
 import { createWalkMotion, fitWalkClip, walkPath } from '../electron/walk-motion.js';
@@ -162,4 +163,13 @@ test('walk respects secondary work area, pauses and yields to a drag', async () 
   assert.equal(await motion.done, false);
   assert.equal(vrm.scene.rotation.y, Math.PI);
   action.stop();
+});
+
+test('the desktop clip cache binds both startup animations and the standing loop to the live rig', async () => {
+  for (const file of ['start_1standUp', 'start_2turnAround', 'idle_loop']) {
+    const { vrmAnimations: [data] } = await load('VRMA/' + file + '.vrma');
+    const bound = createVRMAnimationClip(data, vrm);
+    assert.ok(bound.duration > 0 && bound.tracks.length > 0, file);
+    assert.equal(createVRMAnimationClip(data, vrm), bound, 'reuse bound tracks for ' + file);
+  }
 });

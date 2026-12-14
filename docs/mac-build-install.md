@@ -19,3 +19,12 @@ If Electron's native rebuild previously failed in `CLTVersion()` with a
 version from structured receipts or the modern active SDK, and adjusts only
 the temporary npm copy of Electron's version probe. It does not change your
 selected Xcode or update system tools.
+
+## Telegram and macOS Keychain
+
+Launching the desktop no longer decrypts saved Telegram credentials on macOS.
+Open **Connection → Telegram 私聊 → 解鎖並啟動 Telegram** to unlock them for this
+session and resume replies if enabled. macOS may ask for Keychain authorization
+at that point, especially after an ad-hoc rebuild. Cancelling leaves the desktop
+usable and the encrypted file unchanged. No bot token is sent to the renderer.
+An explicitly configured environment-based Telegram service still starts automatically.

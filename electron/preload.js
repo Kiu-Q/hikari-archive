@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     visible:()=>ipcRenderer.invoke('core:visible'),
     onVisible:fn=>{ipcRenderer.on('core:visible',(_,visible)=>fn(visible));},
     settings:input=>ipcRenderer.invoke('phone:settings',input),
+    unlock:()=>ipcRenderer.invoke('phone:unlock'),
     start:options=>ipcRenderer.invoke('phone:start',options),
     next:offset=>ipcRenderer.invoke('phone:next',offset),
     send:(kind,value,proactive)=>ipcRenderer.invoke('phone:send',kind,value,proactive),

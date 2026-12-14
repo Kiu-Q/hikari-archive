@@ -63,7 +63,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+import { VRMAnimationLoaderPlugin } from '@pixiv/three-vrm-animation';
+import { createVRMAnimationClip } from './animation-clips.js';
 
 // ============================================================
 // EVENT-TO-AGENT SYSTEM
@@ -1086,13 +1087,6 @@ const CoreModule = (() => {
         }
     }
     const loader = new AvatarLoader();
-    const animationClips = new WeakMap();
-    function createVRMAnimationClip(data, vrm) {
-        if (!animationClips.has(vrm)) animationClips.set(vrm, new WeakMap());
-        const clips = animationClips.get(vrm);
-        if (!clips.has(data)) clips.set(data, bindAnimation(data, vrm));
-        return clips.get(data);
-    }
     loader.crossOrigin = 'anonymous';
     loader.register((parser) => new VRMLoaderPlugin(parser));
     loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
@@ -5315,18 +5309,38 @@ async function initElectronApp() {
         if (coreApi) {
             const el=id=>document.getElementById(id);
             const status=text=>{el('phoneStatus').textContent=text;};
-            coreApi.settings().then(config=>{
-                el('phoneEnable').checked=!!config.enabled;
-                el('phoneProactive').checked=!!config.proactive;
+            let polling;
+            const applyPhoneSettings=config=>{
+                el('phoneUnlock').hidden=!config.locked;
+                for (const id of ['phoneEnable','phoneProactive','phoneOwner','phoneKey','phoneSave']) {
+                    el(id).disabled=config.locked;
+                }
+                el('phoneEnable').checked=config.enabled;
+                el('phoneProactive').checked=config.proactive;
                 el('phoneOwner').value=config.owner || '';
-                status(config.enabled ? '已設定私人回覆' : '未啟用');
-            }).catch(()=>status('無法讀取加密設定'));
+                status(config.locked ? '已保留加密設定。如要使用 Telegram，請先解鎖。' :
+                    config.enabled ? '已設定私人回覆' : '未啟用');
+                if (config.enabled && !polling) {
+                    polling=AgentApiModule.startPhone(coreApi)
+                        .catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'))
+                        .finally(()=>{polling=undefined;});
+                }
+            };
+            void coreApi.settings().then(applyPhoneSettings).catch(()=>status('無法讀取 Telegram 設定'));
+            el('phoneUnlock').onclick=async()=>{
+                el('phoneUnlock').disabled=true;
+                try { applyPhoneSettings(await coreApi.unlock()); }
+                catch { status('未能解鎖 Telegram。現有加密設定未改動。'); }
+                finally { el('phoneUnlock').disabled=false; }
+            };
             el('phoneSave').onclick=async()=>{
                 try {
-                    await coreApi.settings({owner:el('phoneOwner').value.trim(),key:el('phoneKey').value.trim(),
+                    const wasRunning=!!polling;
+                    const config=await coreApi.settings({owner:el('phoneOwner').value.trim(),key:el('phoneKey').value.trim(),
                       enabled:el('phoneEnable').checked,proactive:el('phoneProactive').checked});
                     el('phoneKey').value='';
-                    status('已儲存，請完整退出並重開 Hikari 以套用。');
+                    applyPhoneSettings(config);
+                    if (config.enabled && wasRunning) status('已儲存，請重新啟動 Hikari 以套用變更。');
                 } catch {status('請檢查數字 ID、Bot Token 及鑰匙圈。');}
             };
             let wake;
@@ -5341,11 +5355,8 @@ async function initElectronApp() {
                 if (localStorage.getItem('desktop_awareness_enabled')==='true') {
                     void window.electronAPI.awareness.setEnabled(true).catch(()=>{});
                 }
-                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
                 await ready;
                 while (phoneActive) await new Promise(resolve=>setTimeout(resolve,150));
-            } else {
-                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
             }
         }
         // Start the greeting HTTP request before the VRM download. The reply
