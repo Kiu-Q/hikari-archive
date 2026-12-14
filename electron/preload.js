@@ -7,10 +7,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     visible:()=>ipcRenderer.invoke('core:visible'),
     onVisible:fn=>{ipcRenderer.on('core:visible',(_,visible)=>fn(visible));},
     settings:input=>ipcRenderer.invoke('phone:settings',input),
-    unlock:()=>ipcRenderer.invoke('phone:unlock'),
-    start:options=>ipcRenderer.invoke('phone:start',options),
+    importLegacy:()=>ipcRenderer.invoke('phone:import'),
+    start:()=>ipcRenderer.invoke('phone:start'),
     next:offset=>ipcRenderer.invoke('phone:next',offset),
-    send:(kind,value,proactive)=>ipcRenderer.invoke('phone:send',kind,value,proactive),
+    send:(kind,value,proactive,speech)=>ipcRenderer.invoke('phone:send',kind,value,proactive,speech),
     stopped:()=>ipcRenderer.invoke('phone:stopped'),
   },
   studioMotions: change=>ipcRenderer.invoke('studio:motions',change),
@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openPermissionSettings: () => ipcRenderer.invoke('awareness:request-screen-capture'),
   },
   tts: {
+    profile:(input,options)=>ipcRenderer.invoke('tts:profile',input,options),
     synthesize: (input) => ipcRenderer.invoke('tts:synthesize', input),
   },
   replyAudio: {

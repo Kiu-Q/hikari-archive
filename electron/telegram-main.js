@@ -75,14 +75,14 @@ export function telegramTransport({ owner, key, voice, idle, fetchImpl=fetch }) 
         return {update_id,message,image};
       } finally {polling=false;}
     },
-    async send(kind,value,proactive) {
+    async send(kind,value,proactive,speech) {
       if (stopped) throw Error('Bot disabled');
       if (kind==='typing') return api('sendChatAction',{chat_id:owner,action:'typing'},5000);
       if (!['voice','text'].includes(kind) || typeof value!=='string' || value.length>4096) throw Error('Invalid delivery');
       const body=new FormData();
       body.set('chat_id',owner);
       if (kind==='voice') {
-        const {audio}=await voice.speak({text:value,speed:1},profiles.telegram.ttsModel);
+        const {audio}=await voice.speak({text:value,speed:1},profiles.telegram.ttsModel,speech);
         body.set('voice',new Blob([await opus(audio)],{type:'audio/ogg'}),'Hikari.ogg');
       } else body.set('text',value);
       if (proactive && !idle()) return 'busy';

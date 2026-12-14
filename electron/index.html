@@ -347,6 +347,44 @@
             overflow-wrap: anywhere;
         }
 
+        #settingsPanel { color-scheme: dark; }
+        .controls .settings-group {
+            margin: 8px 0; padding: 0 12px 12px;
+            border: 1px solid rgba(200,235,221,.11);
+            background: rgba(200,235,221,.035);
+            border-radius: 12px;
+        }
+        .controls .settings-group:not([open]) { padding-bottom: 0; }
+        .controls .settings-group summary {
+            cursor: pointer; font-size: max(13px, var(--desktop-min-font));
+            font-weight: 600; color: #e1ebe6; padding: 12px 0;
+        }
+        .controls .settings-group summary::marker { color: #98cdb1; }
+        .controls .settings-group[open] summary { color: #a6e9c1; }
+        .controls .settings-group .settings-text-input { margin-bottom: 12px; }
+        .controls .settings-group textarea { resize: vertical; }
+        .controls .settings-group .awareness-toggle { display:flex; margin-block: 10px; }
+        .controls .profile-pair {
+            padding: 12px; margin-bottom: 12px;
+            border: 1px solid rgba(138,211,177,.24); border-radius: 12px;
+            background: rgba(74,153,112,.095);
+        }
+        .controls .profile-pair select + label { margin-top: 12px; }
+        .controls select { text-overflow: ellipsis; }
+        .controls button.secondary-action {
+            font: inherit; font-size: max(12px,var(--desktop-min-font)); color: #cbe9d9;
+            background: rgba(159,217,184,.08); width:100%; padding:9px;
+            border:1px solid rgba(159,217,184,.22); border-radius:9px; margin-block:5px;
+        }
+        .controls .settings-save { position:sticky; bottom:0; padding:8px 0 2px; background:#101719; }
+        .controls .status-line:empty { display:none; }
+        .controls .anim-toggles { font-size: max(12px,var(--desktop-min-font)); }
+        .controls #motionOptions { width:100%; table-layout:fixed; text-align:left; font-size:12px; border-spacing:3px 6px; }
+        .controls #motionOptions th:first-child { width:26%; }
+        .controls #motionOptions th:last-child { width:38%; }
+        .controls #motionOptions select { min-width:0; }
+        .controls #motionOptions input { accent-color:#77c99a; }
+        .controls .status-message { max-height: 3em; overflow:auto; }
         /* Status display */
         .status {
             margin-top: 10px;
@@ -575,230 +613,213 @@
         <header class="settings-header">
             <div>
                 <span class="settings-kicker">HIKARI DESKTOP</span>
-                <h2 class="settings-title">Settings</h2>
+                <h2 class="settings-title">設定</h2>
             </div>
-            <button id="settingsCloseBtn" class="settings-close" type="button" aria-label="Close settings">×</button>
+            <button id="settingsCloseBtn" class="settings-close" type="button" aria-label="關閉設定">×</button>
         </header>
 
-        <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <nav class="settings-tabs" role="tablist" aria-label="設定分類">
             <button id="settingsTabGeneral" class="settings-tab is-active" type="button" role="tab"
-                data-settings-tab="general" aria-controls="settingsPaneGeneral" aria-selected="true">General</button>
+                data-settings-tab="general" aria-controls="settingsPaneGeneral" aria-selected="true">一般</button>
             <button id="settingsTabAwareness" class="settings-tab" type="button" role="tab"
-                data-settings-tab="awareness" aria-controls="settingsPaneAwareness" aria-selected="false">Awareness</button>
+                data-settings-tab="awareness" aria-controls="settingsPaneAwareness" aria-selected="false">感知</button>
             <button id="settingsTabMotion" class="settings-tab" type="button" role="tab"
-                data-settings-tab="motion" aria-controls="settingsPaneMotion" aria-selected="false">Motion</button>
+                data-settings-tab="motion" aria-controls="settingsPaneMotion" aria-selected="false">動作</button>
             <button id="settingsTabConnection" class="settings-tab" type="button" role="tab"
-                data-settings-tab="connection" aria-controls="settingsPaneConnection" aria-selected="false">Connection</button>
+                data-settings-tab="connection" aria-controls="settingsPaneConnection" aria-selected="false">連線</button>
         </nav>
 
         <div class="settings-body">
             <section class="settings-pane is-active" id="settingsPaneGeneral" role="tabpanel"
                 data-settings-pane="general" aria-labelledby="settingsTabGeneral">
+                <h3 class="settings-section-title">聲音與視線</h3>
                 <div class="settings-field">
                     <label class="settings-field-label" for="speakingSpeedSlider">
-                        <span>Speaking speed</span><span class="settings-value" id="speakingSpeedValue">1.0x</span>
+                        <span>說話速度</span><span class="settings-value" id="speakingSpeedValue">1.0x</span>
                     </label>
                     <input class="settings-range" type="range" id="speakingSpeedSlider" min="0.5" max="2.0" step="0.1" value="1" />
                 </div>
                 <div class="settings-field">
                     <label class="settings-field-label" for="eyeFollowSlider">
-                        <span>Eye follow</span><span class="settings-value" id="eyeFollowValue">20°</span>
+                        <span>視線角度</span><span class="settings-value" id="eyeFollowValue">20°</span>
                     </label>
                     <input class="settings-range" type="range" id="eyeFollowSlider" min="0" max="45" step="1" value="20" />
                 </div>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="desktopCursorGazeToggle">
                         <input type="checkbox" id="desktopCursorGazeToggle" checked>
-                        <span>Desktop Cursor Gaze</span>
+                        <span>視線跟隨游標</span>
                     </label>
                 </div>
+                <details class="settings-group" id="companionFields">
+                    <summary>角色與記憶</summary>
+                    <label class="settings-field-label" for="hikariPersona">角色設定</label>
+                    <textarea class="settings-text-input" rows="5" maxlength="4000" id="hikariPersona"></textarea>
+                    <label class="settings-field-label" for="hikariMemories">偏好與長期記憶</label>
+                    <textarea class="settings-text-input" rows="3" maxlength="2000" id="hikariMemories"></textarea>
+                    <label class="settings-field-label" for="hikariRelationship">關係與共同經歷</label>
+                    <textarea class="settings-text-input" rows="3" maxlength="1000" id="hikariRelationship"></textarea>
+                    <button type="button" class="primary-action" id="savePersona">儲存角色與記憶</button>
+                    <button type="button" class="secondary-action" id="clearRecent">清除近期對話</button>
+                </details>
             </section>
 
             <section class="settings-pane" id="settingsPaneAwareness" role="tabpanel"
                 data-settings-pane="awareness" aria-labelledby="settingsTabAwareness">
-                <h3 class="settings-section-title">Desktop awareness</h3>
+                <h3 class="settings-section-title">桌面</h3>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="desktopAwarenessToggle">
                         <input type="checkbox" id="desktopAwarenessToggle">
-                        <span>Desktop Awareness</span>
+                        <span>感知桌面活動</span>
                     </label>
                     <span class="awareness-status" id="desktopAwarenessStatus">Off</span>
                 </div>
                 <button id="desktopAwarenessScreenPermission" class="awareness-permission-btn" type="button" hidden>
-                    Open Screen Recording Settings
+                    開啟螢幕錄製設定
                 </button>
                 <button id="desktopAwarenessInputPermission" class="awareness-permission-btn" type="button" hidden>
-                    Open Keyboard Monitoring Settings
+                    開啟輸入監控設定
                 </button>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="environmentReactionsToggle">
                         <input type="checkbox" id="environmentReactionsToggle" checked>
-                        <span>Environment Reactions</span>
+                        <span>對環境變化作出反應</span>
                     </label>
                 </div>
-                <span class="status-line" id="worldStateStatus" aria-live="polite">World state starting…</span>
 
-                <h3 class="settings-section-title is-spaced">Voice listening</h3>
+                <h3 class="settings-section-title is-spaced">語音</h3>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="voiceListeningToggle">
                         <input type="checkbox" id="voiceListeningToggle">
-                        <span>Voice Listening</span>
+                        <span>聆聽語音</span>
                     </label>
                     <span class="awareness-status" id="voiceListeningStatus">Off</span>
                 </div>
-                <div class="settings-switch-row">
-                    <label class="awareness-toggle" for="systemAudioAwarenessToggle" title="System-audio understanding is unavailable. Music beat sway is available under Motion.">
-                        <input type="checkbox" id="systemAudioAwarenessToggle" disabled>
-                        <span>System Audio Awareness</span>
-                    </label>
-                </div>
-                <span class="status-line" id="systemAudioStatus">System audio detail unavailable</span>
                 <div class="settings-field is-spaced">
-                    <label class="settings-field-label" for="wakeWordInput">Wake word</label>
+                    <label class="settings-field-label" for="wakeWordInput">喚醒詞</label>
                     <input class="settings-text-input" type="text" id="wakeWordInput" value="Hikari" maxlength="32" autocomplete="off">
                 </div>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="voiceFollowUpToggle">
                         <input type="checkbox" id="voiceFollowUpToggle">
-                        <span>Allow short follow-up for 5 seconds</span>
+                        <span>喚醒後容許 5 秒內接續說話</span>
                     </label>
                 </div>
             </section>
 
             <section class="settings-pane" id="settingsPaneMotion" role="tabpanel"
                 data-settings-pane="motion" aria-labelledby="settingsTabMotion">
-                <h3 class="settings-section-title">Music</h3>
+                <h3 class="settings-section-title">音樂</h3>
                 <div class="settings-switch-row">
                     <label class="awareness-toggle" for="musicSwayToggle">
                         <input type="checkbox" id="musicSwayToggle">
-                        <span>Music beat sway</span>
+                        <span>跟隨音樂節拍</span>
                     </label>
                 </div>
                 <span class="status-line" id="musicSwayStatus" aria-live="polite">Off</span>
-                <button id="musicSwayPermission" class="awareness-permission-btn" type="button" hidden>Open System Audio Settings</button>
-                <h3 class="settings-section-title">Interaction reactions</h3>
+                <button id="musicSwayPermission" class="awareness-permission-btn" type="button" hidden>開啟系統音訊設定</button>
+                <h3 class="settings-section-title">互動反應</h3>
                 <div class="anim-toggles">
                     <div class="anim-category">
                         <div class="anim-checkbox-grid">
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-touch" checked> Touch</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-drag" checked> Drag</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-history_panel" checked> History panel</label>
+                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-touch" checked> 觸碰</label>
+                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-drag" checked> 拖動</label>
+                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-history_panel" checked> 歷史記錄</label>
                         </div>
                     </div>
-                    <h3 class="settings-section-title">Motion previews</h3>
+                    <h3 class="settings-section-title">動作預覽</h3>
                     <div class="anim-category">
                         <select id="gesturePreview" class="settings-text-input" aria-label="Preview a conversation gesture">
-                            <option value="">Preview a gesture…</option>
+                            <option value="">選擇動作…</option>
                         </select>
                     </div>
-                    <h3 class="settings-section-title">Facial expressions</h3>
+                    <h3 class="settings-section-title">表情預覽</h3>
                     <select id="facePreview" class="settings-text-input" aria-label="Preview facial expression">
-                        <option value="">Preview an expression…</option>
+                        <option value="">選擇表情…</option>
                     </select>
-                    <h3 class="settings-section-title is-spaced">Motion choices</h3>
-                    <p>Idle picks random actions. AI picks gestures during replies. Idle draws one of the selected faces. Use ⌘-click for multiple choices. AI replies choose their own expression. Walk and floor sit run as full sequences after speech.</p>
-                    <label><input type="checkbox" id="moveGlance"> Glance after dragging or walking</label><table id="motionOptions" style="width:100%;font-size:12px;text-align:left;border-spacing:3px 6px"><thead><tr><th>Motion</th><th>Idle</th><th>AI</th><th>Idle faces</th></tr></thead></table>
-                    <details><summary>Global motion switches</summary><div class="anim-checkbox-grid">
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_loop" checked> Standing loop</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_sit" checked> Floor sit</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_walk" checked> Walk</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_vSign" checked> V-sign</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_pantograph" checked> Hands by cap</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_nod" checked> Nod</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_no" checked> Shake head</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_glance" checked> Glance left</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_right" checked> Glance right</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_unwind" checked> Sleepy</label>
-<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_volunteer" checked> Raise hand</label>
+                    <label class="awareness-toggle"><input type="checkbox" id="moveGlance"> 移動後回望</label>
+                    <details class="settings-group"><summary>動作與待機表情</summary>
+                        <table id="motionOptions"><thead><tr><th>動作</th><th>待機</th><th>AI</th><th>表情</th></tr></thead></table>
+                    </details>
+                    <details class="settings-group"><summary>各動作總開關</summary><div class="anim-checkbox-grid">
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_loop" checked> 站立待機</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_sit" checked> 坐下</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_walk" checked> 走路</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_vSign" checked> 勝利手勢</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_pantograph" checked> 扶帽</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_nod" checked> 點頭</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_no" checked> 搖頭</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_glance" checked> 左望</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_right" checked> 右望</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_unwind" checked> 打瞌睡</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_volunteer" checked> 舉手</label>
 </div></details>
                 </div>
             </section>
 
             <section class="settings-pane" id="settingsPaneConnection" role="tabpanel"
                 data-settings-pane="connection" aria-labelledby="settingsTabConnection">
-                <div class="settings-field">
-                    <label class="settings-field-label" for="chatProvider">桌面對話模式</label>
+                <div class="profile-pair">
+                    <label class="settings-field-label" for="chatProvider">VRM 桌面</label>
                     <select class="settings-text-input" id="chatProvider">
-                        <option value="vrm">VRM · oMLX + Style-Bert-VITS2</option>
-                        <option value="omlx">oMLX · 手動</option>
-                        <option value="codex">Codex · ChatGPT</option>
-                        <option value="hermes">Hermes · All messages</option>
+                        <option value="vrm" selected>VRM · oMLX + Style-Bert</option>
+                        <option value="telegram">Telegram · ChatGPT + Fish Drama</option>
                     </select>
-                    <span class="status-line">Use /agent for Hermes tasks or /chat for conversation.</span>
+                    <label class="settings-field-label" for="telegramProfile">Telegram 私聊</label>
+                    <select class="settings-text-input" id="telegramProfile">
+                        <option value="vrm">VRM · oMLX + Style-Bert</option>
+                        <option value="telegram" selected>Telegram · ChatGPT + Fish Drama</option>
+                    </select>
                 </div>
-                <div id="codexFields" hidden>
-                    <span class="status-line">ChatGPT also handles enabled desktop reactions. With Desktop Awareness enabled, window context and screenshots may be sent to ChatGPT. Voice synthesis stays on the configured TTS service.</span>
-                    <button type="button" class="primary-action" id="codexLogin">Sign in with ChatGPT</button>
+                <details class="settings-group" id="omlxFields">
+                    <summary>oMLX 對話</summary>
+                    <label class="settings-field-label" for="omlxModel">模型</label>
+                    <input class="settings-text-input" type="text" id="omlxModel" placeholder="Qwen4" autocomplete="off">
+                    <label class="settings-field-label" for="omlxUrl">服務網址</label>
+                    <input class="settings-text-input" type="url" id="omlxUrl" placeholder="" autocomplete="off">
+                    <label class="settings-field-label" for="omlxToken">API 金鑰</label>
+                    <input class="settings-text-input" type="password" id="omlxToken" placeholder="本機自動讀取" autocomplete="off">
+                </details>
+                <details class="settings-group" id="codexFields">
+                    <summary>ChatGPT</summary>
+                    <label class="settings-field-label" for="codexModel">模型</label>
+                    <input class="settings-text-input" type="text" id="codexModel" placeholder="使用帳戶預設" autocomplete="off">
+                    <button type="button" class="secondary-action" id="codexLogin">登入 ChatGPT</button>
                     <span id="codexStatus" role="status" class="status-line"></span>
-                    <label class="settings-field-label" for="codexModel">Codex model</label>
-                    <input class="settings-text-input" id="codexModel" placeholder="Codex default">
-                </div>
-                <div id="companionFields">
-                    <div id="omlxFields">
-                    <h3 class="settings-section-title is-spaced">oMLX chat</h3>
-                    <div class="settings-field">
-                        <label class="settings-field-label" for="omlxUrl">Endpoint URL</label>
-                        <input class="settings-text-input" id="omlxUrl" type="url">
-                    </div>
-                    <div class="settings-field">
-                        <label class="settings-field-label" for="omlxToken">API key</label>
-                        <input class="settings-text-input" type="password" autocomplete="off" id="omlxToken" placeholder="Automatic for local oMLX">
-                    </div>
-                    <div class="settings-field">
-                        <label class="settings-field-label" for="omlxModel">Chat model</label>
-                        <input class="settings-text-input" id="omlxModel">
-                    </div>
-                    </div>
-                    <details>
-                        <summary class="settings-section-title">Character and memory</summary>
-                        <label class="settings-field-label" for="hikariPersona">Character instructions</label>
-                        <textarea class="settings-text-input" rows="5" maxlength="4000" id="hikariPersona"></textarea>
-                        <label class="settings-field-label" for="hikariMemories">Long-term facts and preferences</label>
-                        <textarea class="settings-text-input" rows="3" maxlength="2000" id="hikariMemories"></textarea>
-                        <label class="settings-field-label" for="hikariRelationship">Relationship and shared memories</label>
-                        <textarea class="settings-text-input" rows="3" maxlength="1000" id="hikariRelationship"></textarea>
-                        <button type="button" class="primary-action" id="clearRecent">Clear recent conversations</button>
-                    </details>
-                </div>
-                <h3 class="settings-section-title is-spaced">Hermes gateway</h3>
-                <div class="settings-field">
-                    <label class="settings-field-label" for="websocketUrlInput">Gateway URL</label>
-                    <input class="settings-text-input" type="text" id="websocketUrlInput"
-                        placeholder="http://localhost:8643" />
-                </div>
-                <div class="settings-field">
-                    <label class="settings-field-label" for="tokenInput">Hermes token</label>
-                    <input class="settings-text-input" type="password" id="tokenInput"
-                        placeholder="Enter token..." />
-                </div>
-                <h3 class="settings-section-title is-spaced">oMLX TTS</h3>
-                <div class="settings-field">
-                    <label class="settings-field-label" for="ttsUrlInput">TTS endpoint URL</label>
-                    <input class="settings-text-input" type="text" id="ttsUrlInput"
-                        placeholder="http://localhost:8000" />
-                </div>
-                <div class="settings-field">
-                    <label class="settings-field-label" for="ttsTokenInput">TTS token</label>
-                    <input class="settings-text-input" type="password" id="ttsTokenInput"
-                        placeholder="Enter token..." />
-                </div>
-                <div class="settings-field">
-                    <label class="settings-field-label" for="ttsModelInput">TTS model</label>
-                    <input class="settings-text-input" type="text" id="ttsModelInput"
-                        placeholder="Model ID" />
-                </div>
-                <details class="settings-field">
-                    <summary>Telegram 私聊 · ChatGPT + Fish Drama</summary>
-                    <p class="status-line">啟用後會讀取待收私訊，將對話、相片及共用記憶送交 ChatGPT，並回覆文字及日語語音。僅可使用沒有其他輪詢服務的專用 Bot。</p>
-                    <button id="phoneUnlock" class="primary-action" type="button" hidden>解鎖並啟動 Telegram</button>
-                    <input id="phoneOwner" class="settings-text-input" placeholder="本人的 Telegram 數字 ID" inputmode="numeric">
-                    <input id="phoneKey" type="password" class="settings-text-input" placeholder="Bot Token（留空沿用）" autocomplete="off">
-                    <label><input type="checkbox" id="phoneEnable">啟用私人回覆</label>
-                    <label><input type="checkbox" id="phoneProactive">閒置時允許主動聯絡</label>
-                    <button id="phoneSave" class="primary-action" type="button">儲存 Telegram 設定</button>
+                </details>
+                <details class="settings-group">
+                    <summary>oMLX 語音</summary>
+                    <label class="settings-field-label" for="ttsModelInput">Style-Bert 模型</label>
+                    <input class="settings-text-input" type="text" id="ttsModelInput" placeholder="Hikari-Style-Bert-VITS2-MLX" autocomplete="off">
+                    <label class="settings-field-label" for="fishModelInput">Fish Drama 模型</label>
+                    <input class="settings-text-input" type="text" id="fishModelInput" placeholder="Hikari-Fish-Drama-3-MLX" autocomplete="off">
+                    <label class="settings-field-label" for="ttsUrlInput">服務網址</label>
+                    <input class="settings-text-input" type="url" id="ttsUrlInput" placeholder="http://127.0.0.1:8000" autocomplete="off">
+                    <label class="settings-field-label" for="ttsTokenInput">API 金鑰</label>
+                    <input class="settings-text-input" type="password" id="ttsTokenInput" placeholder="本機自動讀取" autocomplete="off">
+                </details>
+                <details class="settings-group" id="phoneFields">
+                    <summary>Telegram Bot</summary>
+                    <button id="phoneImport" class="secondary-action" type="button" hidden>匯入舊設定（只需一次）</button>
+                    <label class="settings-field-label" for="phoneOwner">本人 Telegram ID</label>
+                    <input class="settings-text-input" type="text" id="phoneOwner" placeholder="數字 ID" autocomplete="off" inputmode="numeric">
+                    <label class="settings-field-label" for="phoneKey">Bot Token</label>
+                    <input class="settings-text-input" type="password" id="phoneKey" placeholder="在此輸入" autocomplete="off">
+                    <label class="awareness-toggle"><input type="checkbox" id="phoneEnable">啟用私人回覆</label>
+                    <label class="awareness-toggle"><input type="checkbox" id="phoneProactive">閒置時主動聯絡</label>
+                    <button id="phoneSave" class="secondary-action" type="button">儲存 Bot</button>
                     <span class="status-line" id="phoneStatus" role="status"></span>
                 </details>
-                <button id="saveConnectBtn"  class="primary-action" type="button">儲存連線設定</button>
+                <details class="settings-group">
+                    <summary>Hermes 任務 · /agent</summary>
+                    <label class="settings-field-label" for="websocketUrlInput">服務網址</label>
+                    <input class="settings-text-input" type="text" id="websocketUrlInput" placeholder="http://localhost:8643" autocomplete="off">
+                    <label class="settings-field-label" for="tokenInput">Hermes Token</label>
+                    <input class="settings-text-input" type="password" id="tokenInput" placeholder="" autocomplete="off">
+                </details>
+                <div class="settings-save">
+                    <button id="saveConnectBtn" class="primary-action" type="button">儲存連線設定</button>
+                </div>
             </section>
         </div>
 

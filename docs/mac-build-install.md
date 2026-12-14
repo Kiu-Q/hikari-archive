@@ -20,11 +20,18 @@ version from structured receipts or the modern active SDK, and adjusts only
 the temporary npm copy of Electron's version probe. It does not change your
 selected Xcode or update system tools.
 
-## Telegram and macOS Keychain
+## Profiles and Telegram storage
 
-Launching the desktop no longer decrypts saved Telegram credentials on macOS.
-Open **Connection → Telegram 私聊 → 解鎖並啟動 Telegram** to unlock them for this
-session and resume replies if enabled. macOS may ask for Keychain authorization
-at that point, especially after an ad-hoc rebuild. Cancelling leaves the desktop
-usable and the encrypted file unchanged. No bot token is sent to the renderer.
+Choose a pair independently for the desktop and Telegram in 設定 → 連線.
+The desktop defaults to oMLX + Style-Bert. Telegram defaults to ChatGPT +
+Fish Drama. If the latter fails, Hikari can use the local pair without
+re-running a Hermes task or repeating a Telegram delivery. A custom oMLX
+endpoint receives the fallback request. Use a trusted endpoint.
+
+Telegram Bot settings are saved unencrypted as telegram.json in Hikari's
+private application data folder (file permissions 0600). Anyone with access
+to the same Mac account can read this token. To move an older encrypted
+configuration, click 匯入舊設定 once or re-enter the ID and token. Only that
+import can request Keychain access. Hikari leaves telegram.enc untouched.
+Saved enabled accounts start automatically on subsequent launches.
 An explicitly configured environment-based Telegram service still starts automatically.

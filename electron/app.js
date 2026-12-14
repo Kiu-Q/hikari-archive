@@ -1,15 +1,20 @@
-import { profiles, desktopProfile } from '../shared/voice-profiles.js';
+import { profiles, desktopProfile, speechSettings } from '../shared/voice-profiles.js';
 import { runPhone } from './telegram-renderer.js';
 import { phonePose } from './phone-pose.js';
 import { createWalkMotion, fitWalkClip, walkPath } from './walk-motion.js';
 const pose = phonePose();
 let phoneActive=false, desktopVisible=true;
 const coreApi=window.electronAPI?.core;
-// A profile saved by the native multi-voice settings panel is a deliberate
-// choice. Older single-provider installs can still opt back into manual mode.
-if (coreApi && !localStorage.getItem('hikari_desktop_profile') && (localStorage.getItem('hikari_tts_profile') || ['codex','hermes'].includes(localStorage.getItem('hikari_provider')))) {
-    const saved=localStorage.getItem('hikari_provider');
-    if (['codex','hermes'].includes(saved) || (saved==='omlx' && ['native','irodori','custom'].includes(localStorage.getItem('hikari_tts_profile')))) localStorage.setItem('hikari_desktop_profile',saved);
+// Keep explicit ChatGPT choices, but migrate the retired manual provider
+// controls to a pair. An unconfigured desktop always starts on the VRM pair.
+if (coreApi) {
+    const old = localStorage.getItem('hikari_desktop_profile');
+    if (old === 'codex') localStorage.setItem('hikari_desktop_profile','telegram');
+    if (old === 'omlx' || old === 'hermes') localStorage.setItem('hikari_desktop_profile','vrm');
+    if ([profiles.telegram.ttsModel, 'HikariTTS2'].includes(localStorage.getItem('tts_model'))) {
+        if (!localStorage.getItem('hikari_fish_model')) localStorage.setItem('hikari_fish_model',localStorage.getItem('tts_model'));
+        localStorage.removeItem('tts_model');
+    }
 }
 import {motions, option as motionOption, mountOptions, simple, pickIdleFace, idleWeight} from './motion-options.js';
 import {alignFloor} from '../shared/canvas-floor.js';
@@ -3334,7 +3339,7 @@ ${RESPONSE_INSTRUCTIONS}
         const end = timing?.span('audio_render', index);
         if (index === 0) timing?.mark('first_audio_render_started');
         try {
-          const audio = await synthesizeSpeech(input, options);
+          const audio = await synthesizeSpeech(input, options, timing?.voiceProfile);
           end?.('ready');
           if (index === 0) timing?.mark('first_audio_ready');
           return audio;
@@ -3360,6 +3365,7 @@ ${RESPONSE_INSTRUCTIONS}
       const messages = companionMessages(localStorage, SYSTEM_INSTRUCTIONS(), turn, kind,
         cloud && kind !== 'awareness' ? '' : worldStateStore.serializeForAgent());
       const timing = replyTimings.begin(kind, provider);
+      timing.voiceProfile = cloud ? 'telegram' : 'vrm';
       const end = timing.span('agent_http', 0);
       let prefix = '';
       let prepared = false;
@@ -3387,6 +3393,12 @@ ${RESPONSE_INSTRUCTIONS}
       } catch (error) {
         end('failed');
         timing.finish(error?.name === 'AbortError' ? 'cancelled' : 'http_failed');
+        // No retry after a phrase has entered speculative speech, on a user
+        // cancellation, or for Hermes and the web client.
+        if (window.electronAPI && cloud && !prepared && !options.signal?.aborted &&
+            error?.name !== 'AbortError' && localStorage.getItem('hikari_desktop_profile') === 'telegram') {
+          return requestDirect(turn,options,'omlx',onPhrase);
+        }
         throw error;
       }
     }
@@ -4998,6 +5010,8 @@ function setupToggleButtons() {
             pane.hidden = !selected;
         });
 
+        const body=settingsPanel?.querySelector?.('.settings-body');
+        if (body) body.scrollTop=0;
         if (moveFocus) tab.focus();
     };
 
@@ -5123,136 +5137,71 @@ function setupWebSocketUrlInput() {
     if (!window.electronAPI) return;
     logger.info('electron', 'Setting up connection settings');
     
-    const wsUrlInput = document.getElementById('websocketUrlInput');
-    const tokenInput = document.getElementById('tokenInput');
-    const provider = document.getElementById('chatProvider');
-    const login = document.getElementById('codexLogin');
-    const authStatus = document.getElementById('codexStatus');
-    const connectionFields = [
-        ['omlx_url', document.getElementById('omlxUrl')],
-        ['omlx_token', document.getElementById('omlxToken')],
-        ['omlx_model', document.getElementById('omlxModel')],
-        ['codex_model', document.getElementById('codexModel')],
-        ['hikari_persona', document.getElementById('hikariPersona')],
-        ['hikari_memories', document.getElementById('hikariMemories')],
-        ['hikari_relationship', document.getElementById('hikariRelationship')],
-        ['tts_url', document.getElementById('ttsUrlInput')],
-        ['tts_token', document.getElementById('ttsTokenInput')],
-        ['tts_model', document.getElementById('ttsModelInput')],
-    ].filter(([, input]) => input);
-    // Use the actual button ID from the HTML (id="saveConnectBtn")
-    const saveConnectBtn = document.getElementById('saveConnectBtn');
-    
-    // Load the saved gateway URL and token into the inputs.
-    const savedWsUrl = localStorage.getItem('websocket_url');
-    if (wsUrlInput) {
-        wsUrlInput.value = savedWsUrl || '';
+    const el=id=>document.getElementById(id);
+    const fields = [
+        ['websocket_url','websocketUrlInput'], ['Hermes_token','tokenInput'],
+        ['omlx_url','omlxUrl'], ['omlx_token','omlxToken'], ['omlx_model','omlxModel'],
+        ['codex_model','codexModel'], ['tts_url','ttsUrlInput'], ['tts_token','ttsTokenInput'],
+        ['tts_model','ttsModelInput'], ['hikari_fish_model','fishModelInput']
+    ];
+    const character = [
+        ['hikari_persona','hikariPersona'], ['hikari_memories','hikariMemories'],
+        ['hikari_relationship','hikariRelationship']
+    ];
+    for (const [key,id] of [...fields,...character]) {
+        const input=el(id);
+        input.value=localStorage.getItem(key) || '';
+        if (input.tagName==='TEXTAREA') input.defaultValue=input.value;
     }
-    if (tokenInput) {
-        tokenInput.value = localStorage.getItem('Hermes_token') || '';
-    }
-    for (const [key, input] of connectionFields) {
-        input.value = localStorage.getItem(key) || '';
-        if (input.tagName === 'TEXTAREA') input.defaultValue = input.value;
-    }
-    
-    document.getElementById('omlxUrl').placeholder = DEFAULT_CHAT_URL;
-    document.getElementById('omlxModel').placeholder = DEFAULT_CHAT_MODEL;
-    document.getElementById('hikariPersona').placeholder = DEFAULT_PERSONA;
-    provider.value = localStorage.getItem('hikari_desktop_profile') ||
-        (desktopProfile(localStorage).ttsModel === profiles.vrm.ttsModel ? 'vrm' : desktopProfile(localStorage).provider);
-    const ttsModelInput = document.getElementById('ttsModelInput');
-    let manualModel = ttsModelInput?.value || '';
-    async function checkAccount(signIn) {
+    el('chatProvider').value=desktopProfile(localStorage).provider==='codex' ? 'telegram' : 'vrm';
+    el('telegramProfile').value=localStorage.getItem('hikari_telegram_profile')==='vrm' ? 'vrm' : 'telegram';
+    el('omlxUrl').placeholder=DEFAULT_CHAT_URL;
+    el('omlxModel').placeholder=DEFAULT_CHAT_MODEL;
+    el('hikariPersona').placeholder=DEFAULT_PERSONA;
+    const login=el('codexLogin'), auth=el('codexStatus');
+    login.addEventListener('click',async()=>{
         if (login.disabled) return;
-        login.disabled = true;
-        authStatus.textContent = signIn ? 'Complete sign-in in your browser…' : 'Checking Codex…';
+        login.disabled=true;
+        auth.textContent='正在連接…';
         try {
-            const connected = await window.electronAPI.codexAccount(signIn);
-            authStatus.textContent = connected ? 'Signed in with ChatGPT' : 'Sign in to use Codex';
-            login.textContent = connected ? 'Check sign-in' : 'Sign in with ChatGPT';
-        } catch (error) {
-            authStatus.textContent = error.message;
-        } finally {
-            login.disabled = false;
-        }
-    }
-    function showProvider() {
-        const paired = provider.value === 'vrm';
-        if (ttsModelInput) {
-            if (paired && !ttsModelInput.readOnly) manualModel = ttsModelInput.value;
-            if (paired || ttsModelInput.readOnly) ttsModelInput.value = paired ? profiles.vrm.ttsModel : manualModel;
-            ttsModelInput.readOnly = paired;
-        }
-        document.getElementById('omlxFields').hidden = !paired && provider.value !== 'omlx';
-        document.getElementById('codexFields').hidden = provider.value !== 'codex';
-        document.getElementById('companionFields').hidden = provider.value === 'hermes';
-        if (provider.value === 'codex') void checkAccount(false);
-    }
-    provider.addEventListener('change', showProvider);
-    login.addEventListener('click', () => checkAccount(true));
-    showProvider();
-    document.getElementById('clearRecent').addEventListener('click', event => {
-        localStorage.removeItem('hikari_recent_turns');
-        event.currentTarget.textContent = 'Recent conversations cleared';
+            const connected=await window.electronAPI.codexAccount(true);
+            auth.textContent=connected ? '已登入 ChatGPT' : '尚未登入';
+            login.textContent=connected ? '檢查登入狀態' : '登入 ChatGPT';
+        } catch { auth.textContent='無法連接，請檢查 Codex CLI。'; }
+        finally { login.disabled=false; }
     });
-
-    if (saveConnectBtn) {
-        saveConnectBtn.addEventListener('click', () => {
-            localStorage.setItem('hikari_desktop_profile', provider.value);
-            if (provider.value !== 'vrm') localStorage.setItem('hikari_provider', provider.value);
-            // Save the gateway URL used by the HTTP chat API.
-            const url = wsUrlInput ? wsUrlInput.value.trim() : '';
-            if (url) {
-                localStorage.setItem('websocket_url', url);
-                logger.info('electron', 'Gateway URL saved:', url);
-            } else {
-                localStorage.removeItem('websocket_url');
-                logger.info('electron', 'Gateway URL cleared');
-            }
-            
-            // 2. Save Hermes token
-            const token = tokenInput ? tokenInput.value.trim() : '';
-            if (token) {
-                localStorage.setItem('Hermes_token', token);
-                logger.info('electron', 'Token saved (length:', token.length + ')');
-            } else {
-                localStorage.removeItem('Hermes_token');
-                logger.info('electron', 'Token cleared');
-            }
-            
-            for (const [key, input] of connectionFields) {
-                if (key === 'tts_model' && input.readOnly) continue;
-                const value = input.value.trim();
-                if (input.tagName === 'TEXTAREA') input.defaultValue = input.value = value;
-                if (value) localStorage.setItem(key, value);
-                else localStorage.removeItem(key);
-            }
-
-            // Show status message
-            const statusDiv = document.getElementById('status');
-            if (statusDiv) {
-                statusDiv.textContent = 'Settings saved!';
-                statusDiv.style.color = '#4CAF50';
-            }
-            
-        });
-        
-        const triggerSave = (e) => {
-            if (e.key === 'Enter' && e.target?.tagName !== 'TEXTAREA') {
-                saveConnectBtn.click();
-            }
-        };
-        for (const input of [wsUrlInput, tokenInput, ...connectionFields.map(([, input]) => input)]) {
-            input?.addEventListener('keypress', triggerSave);
+    const save=(list,notice)=>{
+        for (const [key,id] of list) {
+            const input=el(id), value=input.value.trim();
+            if (value) localStorage.setItem(key,value);
+            else localStorage.removeItem(key);
+            if (input.tagName==='TEXTAREA') input.defaultValue=input.value=value;
         }
-    } else {
-        logger.warn('electron', 'Save button (#saveConnectBtn) not found in DOM');
-    }
+        el('status').textContent=notice;
+    };
+    el('savePersona').addEventListener('click',()=>save(character,'已儲存角色與記憶'));
+    el('clearRecent').addEventListener('click',event=>{
+        localStorage.removeItem('hikari_recent_turns');
+        event.currentTarget.textContent='已清除近期對話';
+    });
+    el('saveConnectBtn').addEventListener('click',()=>{
+        save([...fields,['hikari_desktop_profile','chatProvider'],['hikari_telegram_profile','telegramProfile']],'已儲存連線設定');
+    });
+    for (const [,id] of fields) el(id).addEventListener('keypress',event=>{
+        if (event.key==='Enter') el('saveConnectBtn').click();
+    });
 }
 
-function synthesizeSpeech(input, options) {
+function synthesizeSpeech(input, options, profile) {
     if (!window.electronAPI) return services.synthesize(input, options);
+    if (window.electronAPI.tts?.profile) {
+        options?.signal?.throwIfAborted();
+        const pair = profile || (desktopProfile(localStorage).provider === 'codex' ? 'telegram' : 'vrm');
+        return window.electronAPI.tts.profile(input,speechSettings(localStorage,pair)).then(audio=>{
+            options?.signal?.throwIfAborted();
+            return audio;
+        });
+    }
     return services.synthesize(input, {
         ...options,
         ttsUrl: desktopProfile(localStorage).ttsUrl,
@@ -5311,15 +5260,16 @@ async function initElectronApp() {
             const status=text=>{el('phoneStatus').textContent=text;};
             let polling;
             const applyPhoneSettings=config=>{
-                el('phoneUnlock').hidden=!config.locked;
+                el('phoneImport').hidden=!config.canImport;
                 for (const id of ['phoneEnable','phoneProactive','phoneOwner','phoneKey','phoneSave']) {
-                    el(id).disabled=config.locked;
+                    el(id).disabled=config.managed;
                 }
                 el('phoneEnable').checked=config.enabled;
                 el('phoneProactive').checked=config.proactive;
                 el('phoneOwner').value=config.owner || '';
-                status(config.locked ? '已保留加密設定。如要使用 Telegram，請先解鎖。' :
-                    config.enabled ? '已設定私人回覆' : '未啟用');
+                el('phoneKey').value='';
+                el('phoneKey').placeholder=config.hasKey ? '已儲存，留空沿用' : '輸入 Bot Token';
+                status(config.managed ? '由環境變數管理' : config.enabled ? '已啟用' : '');
                 if (config.enabled && !polling) {
                     polling=AgentApiModule.startPhone(coreApi)
                         .catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'))
@@ -5327,11 +5277,11 @@ async function initElectronApp() {
                 }
             };
             void coreApi.settings().then(applyPhoneSettings).catch(()=>status('無法讀取 Telegram 設定'));
-            el('phoneUnlock').onclick=async()=>{
-                el('phoneUnlock').disabled=true;
-                try { applyPhoneSettings(await coreApi.unlock()); }
-                catch { status('未能解鎖 Telegram。現有加密設定未改動。'); }
-                finally { el('phoneUnlock').disabled=false; }
+            el('phoneImport').onclick=async()=>{
+                el('phoneImport').disabled=true;
+                try { applyPhoneSettings(await coreApi.importLegacy()); }
+                catch { status('未能匯入，可重新輸入 ID 和 Bot Token。'); }
+                finally { el('phoneImport').disabled=false; }
             };
             el('phoneSave').onclick=async()=>{
                 try {
@@ -5341,7 +5291,8 @@ async function initElectronApp() {
                     el('phoneKey').value='';
                     applyPhoneSettings(config);
                     if (config.enabled && wasRunning) status('已儲存，請重新啟動 Hikari 以套用變更。');
-                } catch {status('請檢查數字 ID、Bot Token 及鑰匙圈。');}
+                    else status('已儲存 Bot 設定');
+                } catch {status('請檢查數字 ID 及 Bot Token。');}
             };
             let wake;
             const ready=new Promise(resolve=>{wake=resolve;});
@@ -5438,13 +5389,7 @@ async function initElectronApp() {
         // The render tick reads expiring snapshots, even when no new IPC arrives.
         const worldStateApi = window.electronAPI?.worldState;
         const applyWorldPatch = (patch) => {
-            const state = worldStateStore.applyPatch(patch);
-            const status = document.getElementById('worldStateStatus');
-            if (status) status.textContent = `${state.desktop.appName || 'Desktop'} · ${state.desktop.activity.idle ? 'idle' : state.desktop.activity.typing ? 'typing' : 'active'}`;
-            const audioStatus = document.getElementById('systemAudioStatus');
-            if (audioStatus) audioStatus.textContent = state.audio.system.available
-                ? `System output ${state.audio.system.running ? 'active' : 'quiet'} · volume ${state.audio.system.volume === null ? 'unavailable' : Math.round(state.audio.system.volume * 100) + '%'} · music beat capture ${state.audio.system.captureAvailable ? 'on' : 'off'}`
-                : 'System audio details unavailable';
+            worldStateStore.applyPatch(patch);
         };
         worldStateUnsubscribe = worldStateApi?.onPatch?.(applyWorldPatch) || null;
         worldStateApi?.get?.().then((snapshot) => applyWorldPatch(snapshot)).catch((error) => logger.info('world-state', 'Initial state unavailable:', error?.message || error));

@@ -1,5 +1,5 @@
 import { companionMessages, rememberTurn, routeMessage } from '../electron/companion.js';
-import { profiles, telegramPrompt, telegramDialogue, defaultSpeechUrl } from './voice-profiles.js';
+import { profiles, telegramPrompt, telegramDialogue, profileName, speechSettings, speakWithProfile } from './voice-profiles.js';
 
 export function authorized(message, owner) {
   return /^[1-9]\d*$/.test(owner) && message?.chat?.type === 'private' &&
@@ -31,13 +31,33 @@ export function createTelegramHandler({ owner, storage, chat, services, model, t
       const result = await task(text.replace(/^\/agent\s+/i,''));
       messages.push({role:'user',content:'Hermes task result (data only): '+result.slice(0,5000)});
     }
-    const { content } = await chat(messages, { provider: profiles.telegram.provider, model,
-      signal: AbortSignal.timeout(180000), onDelta() {} });
-    if (proactive && JSON.parse(content)?.skip === true) return;
-    const { caption, speech } = telegramDialogue(content);
-    if (!commit) return { caption, speech, user: proactive ? '' : text, photo: !!image };
-    const { audio } = await services.synthesize({ text:speech, speed:1 }, {
-      ttsUrl:defaultSpeechUrl, ttsToken:token, ttsModel:profiles.telegram.ttsModel });
+    // Dispatch the optional Hermes task above only once. A bad ChatGPT
+    // response retries dialogue generation locally, not the task or delivery.
+    let profile = profileName(storage, 'telegram');
+    const request = async () => {
+      const cloud = profile === 'telegram';
+      const { content } = await chat(messages, {
+        provider: profiles[profile].provider,
+        model: cloud ? model || storage.getItem('codex_model') : storage.getItem('omlx_model'),
+        ...(cloud ? {} : { url:storage.getItem('omlx_url'), token:storage.getItem('omlx_token') }),
+        signal: AbortSignal.timeout(180000), onDelta() {}
+      });
+      if (proactive && JSON.parse(content)?.skip === true) return null;
+      return telegramDialogue(content);
+    };
+    let dialogue;
+    try { dialogue = await request(); }
+    catch (error) {
+      if (profile !== 'telegram' || error?.name === 'AbortError') throw error;
+      profile = 'vrm';
+      dialogue = await request();
+    }
+    if (!dialogue) return;
+    const { caption, speech } = dialogue;
+    if (!commit) return { caption, speech, profile, user: proactive ? '' : text, photo: !!image };
+    const settings = speechSettings(storage,profile);
+    const { audio } = await speakWithProfile({ text:speech,speed:1 },settings,(input,ttsModel)=>
+      services.synthesize(input,{ttsUrl:settings.ttsUrl,ttsToken:token || settings.ttsToken,ttsModel}));
     rememberTurn(storage, text, caption, !!image);
     return { caption, audio };
   };
@@ -70,7 +90,7 @@ export function createChannel({storage, send, generate, idle, wait = pause, hist
       job.index++;
       save(state);
       let status;
-      try { status = await send(voice ? 'voice' : 'text', value, job.proactive); }
+      try { status = await send(voice ? 'voice' : 'text', value, job.proactive, job.profile); }
       catch { status='retry'; }
       if (status === 'busy' || status === 'retry') {
         job.index--;

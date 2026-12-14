@@ -1,32 +1,43 @@
-// macOS safeStorage can prompt synchronously after an ad-hoc rebuild.
-// A desktop launch, renderer reload, or bot retry must never initiate that prompt.
-export function createPhoneSettings({ requireUnlock, environment, hasSaved, read, write }) {
-  let session;
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+
+// Bot tokens are deliberately stored like a local preference. Keep them out
+// of browser storage, settings replies, log messages and source control.
+export function createPhoneSettings({ directory, environment, decrypt }) {
+  const local = () => join(directory(), 'telegram.json');
+  const legacy = () => join(directory(), 'telegram.enc');
   function current() {
     const external = environment();
     if (external) return external;
-    if (!requireUnlock) return hasSaved() ? read() : {};
-    return session ?? {};
-  }
-  function locked() {
-    return requireUnlock && !environment() && session === undefined && hasSaved();
+    return existsSync(local()) ? JSON.parse(readFileSync(local(), 'utf8')) : {};
   }
   function status() {
-    const { owner, enabled, proactive } = current();
-    return { owner, enabled: !!enabled, proactive: !!proactive, locked: locked() };
-  }
-  function unlock() {
-    if (locked()) session = read();
-    return status();
+    const { owner, enabled, proactive, key } = current();
+    const managed = !!environment();
+    return { owner, enabled: !!enabled, proactive: !!proactive, hasKey: !!key,
+      managed, canImport: !managed && !existsSync(local()) && existsSync(legacy()) };
   }
   function save(input) {
-    if (locked() || environment() || !input || typeof input !== 'object') throw Error('Settings unavailable');
-    const key = input.key || current().key;
-    if (input.enabled && (!/^\d+:[\w-]+$/.test(key) || !/^[1-9]\d*$/.test(input.owner))) throw Error('Invalid configuration');
-    const config = { owner: input.owner, key, enabled: !!input.enabled, proactive: !!input.proactive };
-    write(config);
-    session = config;
+    if (!input || typeof input !== 'object' || environment()) throw Error('Settings unavailable');
+    const key = input.key || current().key || '';
+    const owner = input.owner || '';
+    if (typeof key !== 'string' || key.length > 256 || typeof owner !== 'string' || owner.length > 24 ||
+        ((key || input.enabled) && !/^\d+:[\w-]+$/.test(key)) ||
+        ((owner || input.enabled) && !/^[1-9]\d*$/.test(owner))) throw Error('Invalid Telegram configuration');
+    const value = { owner, key, enabled:!!input.enabled, proactive:!!input.proactive };
+    const tmp = local() + '.' + randomUUID();
+    writeFileSync(tmp, JSON.stringify(value), { mode:0o600, flag:'wx' });
+    try { renameSync(tmp, local()); }
+    catch (error) { try { unlinkSync(tmp); } catch {} throw error; }
     return status();
   }
-  return { current, status, unlock, save };
+  function importLegacy() {
+    if (!status().canImport) throw Error('Import unavailable');
+    // Only the explicit import action can prompt. Keep the source untouched.
+    const config = JSON.parse(decrypt(readFileSync(legacy())));
+    if (!config?.key || !config?.owner) throw Error('Invalid previous settings');
+    return save(config);
+  }
+  return { current, status, save, importLegacy };
 }

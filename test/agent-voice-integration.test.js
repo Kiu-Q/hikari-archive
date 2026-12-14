@@ -637,3 +637,17 @@ test('silent direct reply cancels speculative speech and saves no history', asyn
   assert.equal(h.presentations.length, 0);
   assert.equal(h.storage.has('hikari_recent_turns'), false);
 });
+
+test('desktop Telegram profile falls back only before speech and never retries a cancelled turn',async()=>{
+  const calls=[];
+  const h=harness(null,undefined,null,{provider:'telegram',directChat:async(_,opts)=>{
+    calls.push(opts.provider);
+    if (opts.provider==='codex') throw Error('offline');
+    return {content:'{"text":"おはよう。"}'};
+  }});
+  await h.api.sendAgentMessage('hello');
+  assert.deepEqual(calls,['codex','omlx']);
+  const stop=new AbortController();stop.abort();
+  await assert.rejects(h.api.sendAgentMessageRaw('hello',{signal:stop.signal}));
+  assert.deepEqual(calls,['codex','omlx','codex']);
+});

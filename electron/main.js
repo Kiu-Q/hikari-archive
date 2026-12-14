@@ -1,7 +1,6 @@
 import { createPhoneSettings } from './phone-settings.js';
 import { telegramTransport } from './telegram-main.js';
-import { defaultSpeechUrl } from '../shared/voice-profiles.js';
-import { createServices } from '../shared/services.js';
+import { createProfileVoice } from './profile-voice.js';
 import {readMotions,writeMotion} from './motion-store.js';
 import { codexAccount, codexChat } from '../shared/codex-provider.js';
 import { fetchLocalChat } from '../shared/local-chat.js';
@@ -9,7 +8,7 @@ import { readDirectChat } from '../shared/direct-chat.js';
 import { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell, systemPreferences, safeStorage } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { DesktopAwarenessService } from './desktop-awareness-main.js';
 import { awarenessConfig } from './awareness-config.js';
 import { createLocalTtsService } from './local-tts-main.js';
@@ -64,20 +63,13 @@ function reveal() {
 }
 app.on('second-instance', (_, args) => { if (!args.includes('--background')) reveal(); });
 let bot;
-const settingsPath = () => path.join(app.getPath('userData'),'telegram.enc');
 const phoneSettings = createPhoneSettings({
-  requireUnlock: process.platform === 'darwin',
+  directory: () => app.getPath('userData'),
+  decrypt: bytes => safeStorage.decryptString(bytes),
   environment: () => process.env.HIKARI_TELEGRAM_ENABLED === '1' ? {
     enabled:true, owner:process.env.HIKARI_TELEGRAM_USER_ID, key:process.env.HIKARI_TELEGRAM_BOT_TOKEN,
     proactive:process.env.HIKARI_TELEGRAM_PROACTIVE === '1'
   } : null,
-  hasSaved: () => existsSync(settingsPath()),
-  read: () => JSON.parse(safeStorage.decryptString(readFileSync(settingsPath()))),
-  write(config) {
-    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw Error();
-    writeFileSync(settingsPath()+'.tmp',safeStorage.encryptString(JSON.stringify(config)),{mode:0o600});
-    renameSync(settingsPath()+'.tmp',settingsPath());
-  }
 });
 function secureHandler(name, handle) {
   ipcMain.handle(name, async (event,...args) => {
@@ -93,14 +85,16 @@ secureHandler('phone:settings',input=>{
   if (!state.enabled) bot = null;
   return state;
 });
-secureHandler('phone:unlock',()=>phoneSettings.unlock());
-const phoneServices = createServices();
-secureHandler('phone:start',async (speechSettings = {})=>{
+secureHandler('phone:import',()=>phoneSettings.importLegacy());
+const speakProfile = createProfileVoice();
+secureHandler('tts:profile', speakProfile);
+secureHandler('phone:start',async ()=>{
   const config=phoneSettings.current();
   if (!config.enabled) return null;
-  bot ??= telegramTransport({...config,voice:{speak:(input, model)=>phoneServices.synthesize(input,{
-      ttsUrl: defaultSpeechUrl, ttsToken: typeof speechSettings.token === 'string' ? speechSettings.token : undefined,
-      ttsModel: process.env.HIKARI_TELEGRAM_TTS_MODEL || model
+  if (bot?.stopped) bot=null;
+  bot ??= telegramTransport({...config,voice:{speak:(input, model, options={})=>speakProfile(input,{
+      ...options, profile:options.profile || 'telegram',
+      fishModel: process.env.HIKARI_TELEGRAM_TTS_MODEL || options.fishModel || model
     })},
     idle:()=>!mainWindow.isVisible() || powerMonitor.getSystemIdleTime()*1000>=awarenessConfig.idleReturn.minimumIdleMs});
   return {owner:await bot.start(),proactive:config.proactive};

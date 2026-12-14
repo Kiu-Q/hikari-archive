@@ -1,10 +1,11 @@
 import { createChannel, createTelegramHandler, pause } from '../shared/telegram.js';
+import { profileName, speechSettings } from '../shared/voice-profiles.js';
 import { awarenessConfig } from './awareness-config.js';
 
 export async function runPhone({api, storage, chat, task, enqueue, busy, setPhone, history}) {
   let config;
   for (;;) {
-    try { config = await api.start({token: storage.getItem('tts_token')}); break; }
+    try { config = await api.start(); break; }
     catch {
       if (await api.stopped()) throw Error('Bot unavailable');
       await pause(15000);
@@ -36,7 +37,9 @@ export async function runPhone({api, storage, chat, task, enqueue, busy, setPhon
   for (const type of ['keydown','pointerdown','wheel']) window.addEventListener(type,note,{passive:true});
   const idle = () => !busy() && Date.now()-last >= awarenessConfig.idleReturn.minimumIdleMs;
   const channel = createChannel({
-    storage, send:api.send, idle, history,
+    storage, idle, history,
+    send:(kind,value,proactive,profile)=>api.send(kind,value,proactive,
+      kind==='voice' ? speechSettings(storage, profile || profileName(storage, 'telegram')) : undefined),
     key, generate
   });
   let failures=0;

@@ -13,7 +13,11 @@ function codexExecutable() {
 
 function codexEnvironment() {
   const executable = codexExecutable();
-  const paths = [executable.includes('/') ? dirname(executable) : '', '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || ''];
+  // npm's Codex wrapper uses /usr/bin/env node. Local builds may have a
+  // working keg-only Node 24 alongside a stale unversioned Homebrew node.
+  const node24 = ['/opt/homebrew/opt/node@24/bin', '/usr/local/opt/node@24/bin']
+    .find(path => existsSync(join(path, 'node')));
+  const paths = [node24 || '', executable.includes('/') ? dirname(executable) : '', '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || ''];
   return { ...process.env, PATH: [...new Set(paths.filter(Boolean))].join(delimiter) };
 }
 

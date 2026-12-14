@@ -5,15 +5,45 @@ export const profiles = Object.freeze({
 
 export const defaultSpeechUrl = 'http://127.0.0.1:8000';
 
+export function profileName(storage, channel) {
+  const saved = storage.getItem(channel === 'telegram' ? 'hikari_telegram_profile' : 'hikari_desktop_profile');
+  if (saved === 'vrm' || saved === 'telegram') return saved;
+  if (saved === 'codex') return 'telegram';
+  return channel === 'telegram' ? 'telegram' : 'vrm';
+}
+
+export function speechSettings(storage, profile) {
+  const style = storage.getItem('tts_model')?.trim();
+  const vrmModel = style && ![profiles.telegram.ttsModel, 'HikariTTS2'].includes(style) ? style : profiles.vrm.ttsModel;
+  return {
+    profile, vrmModel,
+    fishModel: storage.getItem('hikari_fish_model')?.trim() || profiles.telegram.ttsModel,
+    ttsUrl: storage.getItem('tts_url')?.trim() || defaultSpeechUrl,
+    ttsToken: storage.getItem('tts_token') || undefined,
+  };
+}
+
 export function desktopProfile(storage) {
-  // Keep manual settings available, but don't inherit a stale cloud or Fish selection.
-  const saved = storage.getItem('hikari_provider');
-  const mode = storage.getItem('hikari_desktop_profile') ||
-    (!saved && storage.getItem('tts_model') ? 'omlx' : 'vrm');
-  if (mode === 'codex' || mode === 'hermes' || mode === 'omlx') {
+  const mode = storage.getItem('hikari_desktop_profile');
+  if (['codex','hermes','omlx'].includes(mode)) {
     return { provider: mode, ttsModel: storage.getItem('tts_model'), ttsUrl: storage.getItem('tts_url') };
   }
-  return { ...profiles.vrm, ttsUrl: storage.getItem('tts_url')?.trim() || defaultSpeechUrl };
+  const profile = profileName(storage, 'vrm');
+  const { ttsUrl, vrmModel, fishModel } = speechSettings(storage, profile);
+  return { provider: profiles[profile].provider, ttsModel: profile === 'telegram' ? fishModel : vrmModel, ttsUrl };
+}
+
+// Retry synthesis only, before any audio is played or posted. Never send a
+// Fish emotion annotation to Style-Bert where it would be read aloud.
+export async function speakWithProfile(input, options, synthesize) {
+  const style = () => synthesize({ ...input, text: input.text.replace(/\[[a-z ]+\]/gi, '').trim() },
+    options.vrmModel || profiles.vrm.ttsModel);
+  if (options.profile !== 'telegram') return style();
+  try { return await synthesize(input, options.fishModel || profiles.telegram.ttsModel); }
+  catch (error) {
+    if (error?.name === 'AbortError' || options.signal?.aborted) throw error;
+    return style();
+  }
 }
 
 const tags = ['softly', 'warmly', 'calmly', 'excited', 'playfully', 'sad', 'surprised',

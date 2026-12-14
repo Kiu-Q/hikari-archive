@@ -1,15 +1,15 @@
 export const motions={
- idle_pantograph:['Hands by cap',true,'neutral'],
- idle_vSign:['V-sign',true,'happy'],
- wave_fast:['Wave',false,'happy'],
- react_nod:['Nod',false,''],
- react_no:['Shake head',false,''],
- react_glance:['Glance left',false,''],
- react_right:['Glance right',false,''],
- react_unwind:['Sleepy',true,'drowsy'],
- react_volunteer:['Raise hand',false,'happy'],
- idle_sit:['Floor sit',true,''],
- idle_walk:['Walk',true,'']
+ idle_pantograph:['扶帽',true,'neutral'],
+ idle_vSign:['勝利手勢',true,'happy'],
+ wave_fast:['揮手',false,'happy'],
+ react_nod:['點頭',false,''],
+ react_no:['搖頭',false,''],
+ react_glance:['左望',false,''],
+ react_right:['右望',false,''],
+ react_unwind:['打瞌睡',true,'drowsy'],
+ react_volunteer:['舉手',false,'happy'],
+ idle_sit:['坐下',true,''],
+ idle_walk:['走路',true,'']
 }
 export const simple=k=>k!=='idle_walk'&&k!=='idle_sit'
 export const faceList=value=>Array.isArray(value)?value:value?[value]:[]
