@@ -1,3 +1,4 @@
+import {motions,option as motionOption,simple,pickIdleFace,idleWeight} from '../electron/motion-options.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -10,11 +11,11 @@ import { IDLE_VRMA_FILE_NAMES } from '../electron/animation-catalog.js';
 import { completeStandingIdleClip } from '../shared/standing-idle.js';
 
 const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('    async function playRandomIdle()');
+const start = source.indexOf('    async function playRandomIdle(');
 const idle = source.slice(start, source.indexOf('    // ANIMATION DROPDOWN HANDLING', start));
 test('music allows random idle sequences, while direct replies and dragging postpone them', async () => {
   const events = [];
-  const context = vm.createContext({
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
     currentVrm: {}, currentAction: null, isPlayingSequence: false, isPlayingWalkSequence: false, isWindowDragging: false,
     window: { electronAPI: {}, hikariMusicBeat: { active: true, updatedAt: Date.now() } },
     document: { getElementById: () => ({ checked: true }) },
@@ -47,7 +48,7 @@ test('idle freezes during sway, eases back in during fades, and respects drag an
   const musicSway = new MusicSway(), spine = new Object3D();
   const vrm = { humanoid: { getNormalizedBoneNode: name => name === 'spine' ? spine : null } };
   let idleEnabled = true;
-  const context = vm.createContext({ currentAction: action, idleClips: new WeakSet([clip]), idleActions: new Set(), musicSway, isWindowDragging: false,
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false, currentAction: action, idleClips: new WeakSet([clip]), idleActions: new Set(), musicSway, isWindowDragging: false,
     window: { isAnimationEnabled: () => idleEnabled } });
   const helperStart = source.indexOf('    function updateMusicIdleLoop(');
   vm.runInContext(source.slice(helperStart, source.indexOf('    function animate()', helperStart)), context);
@@ -94,7 +95,7 @@ test('unknown or stale music tempo never pauses the normal idle loop', () => {
 test('random idle spacing doubles when music sway is enabled, including brief silence', () => {
   const delays = [];
   let enabled = true;
-  const context = vm.createContext({ currentIdleTimeout: null,
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false, currentIdleTimeout: null,
     window: { electronAPI: {} }, document: { getElementById: () => ({ checked: enabled }) },
     CONFIG: { RANDOM_IDLE_MIN_DELAY: 20000, RANDOM_IDLE_MAX_DELAY: 40000 },
     Math: { random: () => .5 }, logger: { info() {} }, playRandomIdle() {},
@@ -132,7 +133,7 @@ function loopHarness() {
   const first = clip('idle-a'), second = clip('idle-b');
   const a = mixer.clipAction(first).play(), b = mixer.clipAction(second).play(); a.time = .4; b.time = .8;
   const vrm = { humanoid: { getNormalizedBoneNode: name => name === 'spine' ? spine : null, resetNormalizedPose() {} } };
-  const context = vm.createContext({ currentAction: a, currentMixer: mixer, currentVrm: vrm,
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false, currentAction: a, currentMixer: mixer, currentVrm: vrm,
     idleClips: new WeakSet([first, second]), idleExpressionClips: new WeakSet(), updateIdleExpression() {},
     idleActions: new Set([a, b]), musicSway: sway,
     isWindowDragging: false, isTransitioning: false, isPlayingSequence: false, isPlayingWalkSequence: false,

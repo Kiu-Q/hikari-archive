@@ -1,3 +1,4 @@
+import {motions,option as motionOption,simple} from '../electron/motion-options.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf
 const functions = source.slice(source.indexOf('    async function prepareSpeakingAnimation('), source.indexOf('    async function loadVRMA('));
 function harness() {
   const listeners = new Set(), actions = [], timers = [];
-  const context = vm.createContext({
+  const context = vm.createContext({motions,motionOption,simple,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
     currentVrm: {}, currentAction: null, speakingAnimationEndCleanup: null,
     currentMixer: {
       addEventListener: (_name, handler) => listeners.add(handler),
@@ -75,4 +76,17 @@ test('an idle load started by clip completion cannot replace a newer animation o
     await flush();
     assert.equal(h.actions.at(-1).clip.name, dragging ? 'wave.vrma' : 'new-animation');
   }
+});
+
+test('a short reaction starts at frame zero and returns to standing on completion', async () => {
+  const h = harness();
+  const play = await vm.runInContext("prepareSpeakingAnimation('react_volunteer.vrma')", h.context);
+  play();
+  await flush();
+  const action = h.actions.at(-1);
+  assert.equal(action.time, 0);
+  assert.equal(action.loop, 2200);
+  h.finish(action);
+  await flush();
+  assert.equal(h.actions.at(-1).clip.name, 'idle_loop.vrma');
 });

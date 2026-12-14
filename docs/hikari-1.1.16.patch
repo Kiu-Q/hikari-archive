@@ -1,0 +1,3745 @@
+diff --git a/electron/app.js b/electron/app.js
+--- a/electron/app.js
++++ b/electron/app.js
+@@ -1,3 +1,15 @@
++import { profiles, desktopProfile } from '../shared/voice-profiles.js';
++import { runPhone } from './telegram-renderer.js';
++import { phonePose } from './phone-pose.js';
++const pose = phonePose();
++let phoneActive=false, desktopVisible=true;
++const coreApi=window.electronAPI?.core;
++// A profile saved by the native multi-voice settings panel is a deliberate
++// choice. Older single-provider installs can still opt back into manual mode.
++if (coreApi && !localStorage.getItem('hikari_desktop_profile') && (localStorage.getItem('hikari_tts_profile') || ['codex','hermes'].includes(localStorage.getItem('hikari_provider')))) {
++    const saved=localStorage.getItem('hikari_provider');
++    if (['codex','hermes'].includes(saved) || (saved==='omlx' && ['native','irodori','custom'].includes(localStorage.getItem('hikari_tts_profile')))) localStorage.setItem('hikari_desktop_profile',saved);
++}
+ import {motions, option as motionOption, mountOptions, simple, pickIdleFace, idleWeight} from './motion-options.js';
+ import {alignFloor} from '../shared/canvas-floor.js';
+ import {restoreTail,floorTail,swayTail} from '../shared/tail-floor.js';
+@@ -92,6 +104,7 @@
+  * @param {string} message - The message to send to the agent
+  */
+ async function sendEventToAgent(eventType, message, options = {}) {
++    if (phoneActive || !desktopVisible) return false;
+     if (eventType === 'window_drag' && window.isAgentInteractionPending()) {
+         logger.info('event', 'Skipping window_drag event - agent interaction pending');
+         return false;
+@@ -106,7 +119,7 @@
+ // Expose on window so it's accessible from within module IIFEs
+ window.sendEventToAgent = sendEventToAgent;
+ window.isAgentInteractionPending = () => Boolean(
+-    isAgentRequestInProgress || agentRequestQueue.length ||
++    phoneActive || isAgentRequestInProgress || agentRequestQueue.length ||
+     window._directAgentRequestPending || window._directAgentRequestsQueued
+ );
+ 
+@@ -1328,7 +1341,7 @@
+             const generation = speechGeneration;
+             const prepared = presentation.prepared || prepareSpeechSegments(
+                 synthesizeSpeech, text,
+-                Math.max(0.5, Math.min(2, speakingSpeedMultiplier)), localStorage.getItem('tts_model')
++                Math.max(0.5, Math.min(2, speakingSpeedMultiplier)), desktopProfile(localStorage).ttsModel
+             );
+             const preparations = Array.isArray(prepared) ? prepared : prepared ? [prepared] : [];
+             preparations.forEach(item => pendingSpeechPreparations.add(item));
+@@ -1378,7 +1391,7 @@
+             };
+             try {
+                 if (statusDiv) statusDiv.textContent = '準備日文語音…';
+-                const chunks = splitSpeechSegments(text, localStorage.getItem('tts_model'));
++                const chunks = splitSpeechSegments(text, desktopProfile(localStorage).ttsModel);
+                 const captions = presentation.display
+                     ? splitSpeechSegments(presentation.display.replace(/\[.*?\]/g, '')).map(formatHistoryChunk).filter(Boolean)
+                     : [];
+@@ -1463,7 +1476,7 @@
+                 clearCaptionTimers();
+                 const parts = presentation.display
+                     ? splitSpeechSegments(presentation.display.replace(/\[.*?\]/g, '')).map(formatHistoryChunk).filter(Boolean)
+-                    : splitSpeechSegments(text, localStorage.getItem('tts_model'));
++                    : splitSpeechSegments(text, desktopProfile(localStorage).ttsModel);
+                 for (const part of parts.slice(shownParts)) {
+                     if (generation !== speechGeneration || presentation.shouldPresent?.() === false) break;
+                     const ms = Math.min(3000, [...part].length * 90);
+@@ -2582,10 +2595,12 @@
+         }
+     }
+ 
++    window.hikariMotionBusy = () => isPlayingWalkSequence || isPlayingSequence || isSitAnimationActive || isTransitioning;
+     function animate() {
+         requestAnimationFrame(animate);
+ 
+         const deltaTime = clock.getDelta();
++        if (!desktopVisible) return;
+         restoreReactiveHead();
+         musicSway.restore();
+         const musicMotion = getMusicMotionOptions(deltaTime);
+@@ -2647,6 +2662,7 @@
+             }
+ 
+             restoreTail(currentVrm);
++            pose(currentVrm,phoneActive);
+             currentVrm.update(deltaTime);
+             const clip = currentAction?.getClip();
+             const target = idleClips.has(clip) ? 1 : 0;
+@@ -3452,7 +3468,7 @@
+ 
+     let webProvider;
+     function desktopProvider() {
+-      return localStorage.getItem('hikari_provider') || 'omlx';
++      return desktopProfile(localStorage).provider;
+     }
+ 
+     async function chatProvider() {
+@@ -3495,7 +3511,7 @@
+           end?.(error?.name === 'AbortError' ? 'cancelled' : 'failed');
+           throw error;
+         }
+-      }, text, speed, localStorage.getItem('tts_model'));
++      }, text, speed, desktopProfile(localStorage).ttsModel);
+     }
+ 
+     function prepareCommandSpeech(command) {
+@@ -3531,7 +3547,7 @@
+             timing.mark('first_content');
+             if (!onPhrase || prepared || prefix.length > 4096) return;
+             prefix += delta;
+-            const phrase = firstPhrase(prefix, localStorage.getItem('tts_model'));
++            const phrase = firstPhrase(prefix, desktopProfile(localStorage).ttsModel);
+             if (phrase) {
+               prepared = true;
+               onPhrase(phrase, timing);
+@@ -3657,7 +3673,7 @@
+         const command = parseAgentResponse(reply, options.requestType === 'conversation' ? route.message : '');
+         if (!command) return null;
+         if (preview && preview.speed === speechSpeed()) {
+-          const parts = splitSpeechSegments(command.text, localStorage.getItem('tts_model'));
++          const parts = splitSpeechSegments(command.text, desktopProfile(localStorage).ttsModel);
+           if (parts[0] === preview.phrase && preview.audio.length === 1) {
+             const remaining = prepareSegments(parts.slice(1).join('\n'), commandTimings.get(command), preview.speed, 1);
+             preparedCommands.set(command, [...preview.audio, ...remaining]);
+@@ -3666,6 +3682,7 @@
+         }
+         if (options.requestType === 'conversation') {
+           try {
++            if (command.expression?.name) localStorage.setItem('hikari_last_mood',command.expression.name);
+             rememberTurn(localStorage, route.message, command.text, Boolean(options.attachment), command.display);
+             memoryWorker?.schedule();
+             for (const [id, key] of [['hikariMemories', 'hikari_memories'], ['hikariRelationship', 'hikari_relationship']]) {
+@@ -3971,6 +3988,7 @@
+     let commandQueue = Promise.resolve();
+ 
+     function executeAgentCommand(command, options = {}) {
++      if (phoneActive || !desktopVisible) return Promise.resolve(false);
+       prepareCommandSpeech(command);
+       const timing = commandTimings.get(command);
+       const endQueue = timing?.span('command_queue');
+@@ -3978,7 +3996,7 @@
+         .catch((error) => logger.error('http', 'Previous command failed:', error))
+         .then(() => {
+           endQueue?.();
+-          if (options.shouldPresent?.() === false) return false;
++          if (phoneActive || !desktopVisible || options.shouldPresent?.() === false) return false;
+           timing?.mark('command_started');
+           return executeAgentCommandNow(command, options);
+         })
+@@ -4179,6 +4197,38 @@
+     }
+ 
+     return {
++      startPhone(api) {
++        return runPhone({
++          api, storage:localStorage, chat:(messages,options)=>services.directChat(messages,options),
++          task:message=>requestAgentReply([{role:'user',content:message}],{provider:'agent'}),
++          enqueue:work=>{
++            const result=agentResponseQueue.catch(()=>{}).then(()=>initialGreetingPresentation).then(()=>commandQueue.catch(()=>{})).then(work);
++            agentResponseQueue=result.catch(()=>{});
++            return result;
++          },
++          busy:()=>Boolean(window._directAgentRequestsQueued || window._directAgentRequestPending || isAgentRequestInProgress ||
++              window._agentRequestPending || window.lipSyncSystem?.isTalking?.() || (desktopVisible && window.hikariMotionBusy?.())),
++          setPhone:active=>{
++            phoneActive=active;
++            if (active) {
++              memoryWorker?.cancel();
++              awarenessController?.onUserMessageStarted();
++              window.lipSyncSystem?.stopSpeaking?.();
++            } else {
++              awarenessController?.onUserMessageFinished();
++              memoryWorker?.schedule();
++            }
++          },
++          history:(user,reply)=>{
++            if (user) window.addLocalHistoryMessage?.('user',user);
++            window.addLocalHistoryMessage?.('agent',reply);
++            for (const [id,key] of [['hikariMemories','hikari_memories'],['hikariRelationship','hikari_relationship']]) {
++              const field=document.getElementById(id);
++              if (field && field.value===field.defaultValue) field.value=field.defaultValue=localStorage.getItem(key)||'';
++            }
++          }
++        });
++      },
+       sendAgentMessage,
+       sendAgentMessageRaw,
+       prepareInitialGreeting,
+@@ -5378,7 +5428,8 @@
+     document.getElementById('omlxUrl').placeholder = DEFAULT_CHAT_URL;
+     document.getElementById('omlxModel').placeholder = DEFAULT_CHAT_MODEL;
+     document.getElementById('hikariPersona').placeholder = DEFAULT_PERSONA;
+-    provider.value = localStorage.getItem('hikari_provider') || 'omlx';
++    provider.value = localStorage.getItem('hikari_desktop_profile') || 'vrm';
++    let manualModel = ttsInputs[2].value;
+     async function checkAccount(signIn) {
+         if (login.disabled) return;
+         login.disabled = true;
+@@ -5394,7 +5445,15 @@
+         }
+     }
+     function showProvider() {
+-        document.getElementById('omlxFields').hidden = provider.value !== 'omlx';
++        const paired = provider.value === 'vrm';
++        if (paired && !ttsInputs[2].readOnly) manualModel = ttsInputs[2].value;
++        if (paired || ttsInputs[2].readOnly) ttsInputs[2].value = paired ? profiles.vrm.ttsModel : manualModel;
++        ttsInputs[2].readOnly = paired;
++        if (ttsProfile) {
++            ttsProfile.disabled = paired;
++            ttsProfile.value = paired ? 'style' : selectedProfile;
++        }
++        document.getElementById('omlxFields').hidden = !paired && provider.value !== 'omlx';
+         document.getElementById('codexFields').hidden = provider.value !== 'codex';
+         document.getElementById('companionFields').hidden = provider.value === 'hermes';
+         if (provider.value === 'codex') void checkAccount(false);
+@@ -5441,11 +5500,14 @@
+ 
+     if (saveConnectBtn) {
+         saveConnectBtn.addEventListener('click', () => {
+-            localStorage.setItem('hikari_provider', provider.value);
++            localStorage.setItem('hikari_desktop_profile', provider.value);
++            if (provider.value !== 'vrm') localStorage.setItem('hikari_provider', provider.value);
+             window.dispatchEvent(new Event('hikari-memory-settings'));
++            if (provider.value !== 'vrm') {
+             ttsProfiles[selectedProfile] = ttsInputs.map(input => input?.value.trim() || '');
+             localStorage.setItem('hikari_tts_profile', selectedProfile);
+             localStorage.setItem('hikari_tts_profiles', JSON.stringify(ttsProfiles));
++            }
+             // Save the gateway URL used by the HTTP chat API.
+             const url = wsUrlInput ? wsUrlInput.value.trim() : '';
+             if (url) {
+@@ -5467,6 +5529,7 @@
+             }
+             
+             for (const [key, input] of connectionFields) {
++                if (key === 'tts_model' && input.readOnly) continue;
+                 const value = input.value.trim();
+                 if (input.tagName === 'TEXTAREA') input.defaultValue = input.value = value;
+                 if (value) localStorage.setItem(key, value);
+@@ -5499,9 +5562,9 @@
+     if (!window.electronAPI) return services.synthesize(input, options);
+     return services.synthesize(input, {
+         ...options,
+-        ttsUrl: localStorage.getItem('tts_url'),
++        ttsUrl: desktopProfile(localStorage).ttsUrl,
+         ttsToken: localStorage.getItem('tts_token'),
+-        ttsModel: localStorage.getItem('tts_model'),
++        ttsModel: desktopProfile(localStorage).ttsModel,
+         pronunciations: localStorage.getItem('hikari_pronunciations') || '',
+     });
+ }
+@@ -5551,6 +5614,42 @@
+     logger.info('electron', 'Initializing Hikari Electron App');
+     
+     try {
++        if (coreApi) {
++            const el=id=>document.getElementById(id);
++            const status=text=>{el('phoneStatus').textContent=text;};
++            coreApi.settings().then(config=>{
++                el('phoneEnable').checked=!!config.enabled;
++                el('phoneProactive').checked=!!config.proactive;
++                el('phoneOwner').value=config.owner || '';
++                status(config.enabled ? '已設定私人回覆' : '未啟用');
++            }).catch(()=>status('無法讀取加密設定'));
++            el('phoneSave').onclick=async()=>{
++                try {
++                    await coreApi.settings({owner:el('phoneOwner').value.trim(),key:el('phoneKey').value.trim(),
++                      enabled:el('phoneEnable').checked,proactive:el('phoneProactive').checked});
++                    el('phoneKey').value='';
++                    status('已儲存，請完整退出並重開 Hikari 以套用。');
++                } catch {status('請檢查數字 ID、Bot Token 及鑰匙圈。');}
++            };
++            let wake;
++            const ready=new Promise(resolve=>{wake=resolve;});
++            coreApi.onVisible(visible=>{
++                desktopVisible=visible;
++                if (visible) wake();
++                else window.lipSyncSystem?.stopSpeaking?.();
++            });
++            desktopVisible=await coreApi.visible();
++            if (!desktopVisible) {
++                if (localStorage.getItem('desktop_awareness_enabled')==='true') {
++                    void window.electronAPI.awareness.setEnabled(true).catch(()=>{});
++                }
++                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
++                await ready;
++                while (phoneActive) await new Promise(resolve=>setTimeout(resolve,150));
++            } else {
++                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
++            }
++        }
+         // Start the greeting HTTP request before the VRM download. The reply
+         // is held for presentation until the renderer is ready.
+         AgentApiModule.prepareInitialGreeting();
+@@ -5606,13 +5705,14 @@
+             executeAgentCommand: AgentApiModule.executeAgentCommand,
+             addHistoryMessage: HistoryModule.addLocalHistoryMessage,
+             isAgentBusy: () => (
+-                isAgentRequestInProgress ||
++                phoneActive || !desktopVisible || isAgentRequestInProgress ||
+                 Boolean(window._agentRequestPending) ||
+                 Boolean(window._directAgentRequestPending)
+             ),
+             isSpeaking: () => Boolean(window.lipSyncSystem?.isTalking?.()),
+             reactionsEnabled: () => document.getElementById('environmentReactionsToggle')?.checked !== false,
+             applyVisualReaction: (reaction, expression) => {
++                if (phoneActive || !desktopVisible) return;
+                 if (!document.getElementById('environmentReactionsToggle')?.checked) return;
+                 const expressionName = expression?.name || reaction;
+                 updateHikariState({ semanticReaction: reaction, currentBehavior: `reaction:${reaction}` });
+@@ -5769,6 +5869,7 @@
+             void voicePerception?.stop();
+         }, { once: true });
+         
++        document.documentElement.dataset.hikariReady='true';
+         logger.info('electron', 'Hikari Electron App initialized successfully');
+         
+         // Random idle system is now started automatically by startAutomaticSequence()
+diff --git a/electron/companion.js b/electron/companion.js
+--- a/electron/companion.js
++++ b/electron/companion.js
+@@ -32,7 +32,7 @@
+   list.push(text.slice(0, 300)); storage.setItem(reactionsKey, JSON.stringify(list.slice(-10)));
+ }
+ export function clearCompanionMemory(storage) {
+-  for (const key of [recentKey, archiveKey, summaryKey, reactionsKey]) storage.removeItem(key);
++  for (const key of [recentKey, archiveKey, summaryKey, reactionsKey, 'hikari_last_mood']) storage.removeItem(key);
+ }
+ 
+ const taskPatterns = [
+@@ -82,6 +82,8 @@
+   const chat = kind === 'conversation';
+   const persona = storage.getItem('hikari_persona')?.trim().slice(0, 24000) || DEFAULT_PERSONA;
+   const instructions = [persona, protocol];
++  const mood=storage.getItem('hikari_last_mood');
++  if (/^[a-z ]{1,20}$/.test(mood)) instructions.push('Previous emotional tone (may change): '+mood);
+   const relationship = storage.getItem('hikari_relationship')?.trim().slice(0, 1000);
+   if (relationship) instructions.push('Relationship: ' + relationship);
+   const facts = storage.getItem('hikari_memories')?.trim().slice(0, 2000);
+diff --git a/electron/index.html b/electron/index.html
+--- a/electron/index.html
++++ b/electron/index.html
+@@ -734,9 +734,10 @@
+             <section class="settings-pane" id="settingsPaneConnection" role="tabpanel"
+                 data-settings-pane="connection" aria-labelledby="settingsTabConnection">
+                 <div class="settings-field">
+-                    <label class="settings-field-label" for="chatProvider">Conversation provider</label>
++                    <label class="settings-field-label" for="chatProvider">桌面對話模式</label>
+                     <select class="settings-text-input" id="chatProvider">
+-                        <option value="omlx">oMLX · Local</option>
++                        <option value="vrm">VRM · oMLX + Style-Bert-VITS2</option>
++                        <option value="omlx">oMLX · 手動</option>
+                         <option value="codex">Codex · ChatGPT</option>
+                         <option value="hermes">Hermes · All messages</option>
+                     </select>
+@@ -826,7 +827,17 @@
+                     <label class="settings-field-label" for="pronunciationDictionary">自訂讀音</label>
+                     <textarea class="settings-text-input" rows="4" maxlength="16000" id="pronunciationDictionary" placeholder="小光=ヒカリ"></textarea>
+                 </details>
+-                <button id="saveConnectBtn" class="primary-action" type="button">Save Connection</button>
++                <details class="settings-field">
++                    <summary>Telegram 私聊 · ChatGPT + Fish Drama</summary>
++                    <p class="status-line">啟用後會讀取待收私訊，將對話、相片及共用記憶送交 ChatGPT，並回覆文字及日語語音。僅可使用沒有其他輪詢服務的專用 Bot。</p>
++                    <input id="phoneOwner" class="settings-text-input" placeholder="本人的 Telegram 數字 ID" inputmode="numeric">
++                    <input id="phoneKey" type="password" class="settings-text-input" placeholder="Bot Token（留空沿用）" autocomplete="off">
++                    <label><input type="checkbox" id="phoneEnable">啟用私人回覆</label>
++                    <label><input type="checkbox" id="phoneProactive">閒置時允許主動聯絡</label>
++                    <button id="phoneSave" class="primary-action" type="button">儲存 Telegram 設定</button>
++                    <span class="status-line" id="phoneStatus" role="status"></span>
++                </details>
++                <button id="saveConnectBtn"  class="primary-action" type="button">儲存連線設定</button>
+             </section>
+         </div>
+ 
+diff --git a/electron/main.js b/electron/main.js
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -1,3 +1,6 @@
++import { telegramTransport } from './telegram-main.js';
++import { safeStorage } from 'electron';
++import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+ import {readMotions,writeMotion} from './motion-store.js';
+ import { profileVoice } from './profile-voice.js';
+ import { codexAccount, codexChat } from '../shared/codex-provider.js';
+@@ -49,6 +52,58 @@
+               !existsSync(path.join(__dirname, '../dist/index.html'));
+ 
+ let mainWindow = null;
++let quitting = false;
++let background = process.argv.includes('--background');
++if (!app.requestSingleInstanceLock()) app.exit(0);
++function reveal() {
++  background = false;
++  if (!mainWindow) return;
++  if (mainWindow.isMinimized()) mainWindow.restore();
++  mainWindow.show();
++  mainWindow.focus();
++}
++app.on('second-instance', (_, args) => { if (!args.includes('--background')) reveal(); });
++let bot;
++const settingsPath = () => path.join(app.getPath('userData'),'telegram.enc');
++function botSettings() {
++  if (process.env.HIKARI_TELEGRAM_ENABLED === '1') return {
++    enabled:true, owner:process.env.HIKARI_TELEGRAM_USER_ID, key:process.env.HIKARI_TELEGRAM_BOT_TOKEN,
++    proactive:process.env.HIKARI_TELEGRAM_PROACTIVE === '1'
++  };
++  if (!existsSync(settingsPath())) return {};
++  return JSON.parse(safeStorage.decryptString(readFileSync(settingsPath())));
++}
++function secureHandler(name, handle) {
++  ipcMain.handle(name, async (event,...args) => {
++    if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame) throw Error('Invalid renderer');
++    try { return await handle(...args); }
++    catch { throw Error('Hikari service unavailable'); }
++  });
++}
++secureHandler('core:visible',()=>mainWindow.isVisible());
++secureHandler('phone:settings',input=>{
++  let config=botSettings();
++  if (input) {
++    const key=input.key || config.key;
++    if (input.enabled && (!/^\d+:[\w-]+$/.test(key) || !/^[1-9]\d*$/.test(input.owner))) throw Error();
++    if (!safeStorage.isEncryptionAvailable()) throw Error();
++    config={owner:input.owner,key,enabled:!!input.enabled,proactive:!!input.proactive};
++    writeFileSync(settingsPath()+'.tmp',safeStorage.encryptString(JSON.stringify(config)),{mode:0o600});
++    renameSync(settingsPath()+'.tmp',settingsPath());
++    if (!config.enabled) bot=null;
++  }
++  return {owner:config.owner, enabled:config.enabled, proactive:config.proactive};
++});
++secureHandler('phone:start',async()=>{
++  const config=botSettings();
++  if (!config.enabled) return null;
++  bot ??= telegramTransport({...config,voice:profiles,
++    idle:()=>!mainWindow.isVisible() || powerMonitor.getSystemIdleTime()*1000>=awarenessConfig.idleReturn.minimumIdleMs});
++  return {owner:await bot.start(),proactive:config.proactive};
++});
++secureHandler('phone:next',offset=>bot.next(offset));
++secureHandler('phone:send',(...args)=>bot.send(...args));
++secureHandler('phone:stopped',()=>!bot || bot.stopped);
+ let awarenessService = null;
+ let localTtsService = null;
+ let replyVolumeService = null;
+@@ -335,6 +390,7 @@
+ 
+ function createWindow() {
+   mainWindow = new BrowserWindow({
++    show: !background,
+     width: 600,
+     height: 900,
+     transparent: true,
+@@ -353,6 +409,15 @@
+     }
+   });
+ 
++  mainWindow.on('close', event=>{
++    if (quitting) return;
++    event.preventDefault();
++    mainWindow.hide();
++  });
++  for (const type of ['hide','show']) mainWindow.on(type,()=>mainWindow.webContents.send('core:visible',type==='show'));
++  mainWindow.webContents.on('render-process-gone',(_,detail)=>{
++    if (!quitting && detail.reason !== 'clean-exit') mainWindow.reload();
++  });
+   keepWindowOnScreen(mainWindow, screen);
+ 
+   // Load the app
+@@ -559,7 +624,8 @@
+   }
+ 
+   app.on('activate', () => {
+-    if (BrowserWindow.getAllWindows().length === 0) {
++    if (mainWindow) reveal();
++    else if (BrowserWindow.getAllWindows().length === 0) {
+       createWindow();
+     }
+   });
+@@ -574,6 +640,7 @@
+ });
+ 
+ app.on('before-quit', (event) => {
++  quitting=true;
+   musicBeatService?.stop();
+   if (replyVolumeService?.active && !restoringVolumeForQuit) {
+     event.preventDefault();
+diff --git a/electron/phone-pose.js b/electron/phone-pose.js
+new file mode 100644
+--- /dev/null
++++ b/electron/phone-pose.js
+@@ -0,0 +1,34 @@
++import * as THREE from 'three';
++
++// Only override normalized bones for this frame. The animation mixer retains
++// its original action, time and weights when the phone disappears.
++export function phonePose() {
++  let phone, saved=[];
++  return (vrm, active) => {
++    for (const [node,q] of saved) node.quaternion.copy(q);
++    saved=[];
++    if (phone) phone.visible=active;
++    if (!active) return;
++    const bone=name=>vrm.humanoid.getNormalizedBoneNode(name);
++    if (!phone) {
++      const hand=vrm.humanoid.getRawBoneNode('rightHand');
++      if (!hand) return;
++      phone=new THREE.Mesh(new THREE.BoxGeometry(.073,.146,.009),new THREE.MeshStandardMaterial({color:0x314156}));
++      const screen=new THREE.Mesh(new THREE.PlaneGeometry(.066,.135),new THREE.MeshBasicMaterial({color:0xa2deff,side:THREE.DoubleSide}));
++      screen.position.z=.005;
++      phone.add(screen);
++      hand.add(phone);
++      phone.position.set(-.047,.038,0);
++      phone.rotation.set(0,Math.PI*.85,-.28);
++    }
++    for (const [name,x,y,z] of [
++      ['rightUpperArm',.15,.46,1.16],['rightLowerArm',0,1.95,0],
++      ['rightHand',.15,-.3,.15],['head',.28,-.12,0],['leftUpperArm',0,0,-1.25]
++    ]) {
++      const node=bone(name);
++      if (!node) continue;
++      saved.push([node,node.quaternion.clone()]);
++      node.rotation.set(x,y,z,'ZXY');
++    }
++  };
++}
+diff --git a/electron/preload.js b/electron/preload.js
+--- a/electron/preload.js
++++ b/electron/preload.js
+@@ -3,6 +3,15 @@
+ // Expose protected methods that allow the renderer process to use
+ // the ipcRenderer without exposing the entire object
+ contextBridge.exposeInMainWorld('electronAPI', {
++  core: {
++    visible:()=>ipcRenderer.invoke('core:visible'),
++    onVisible:fn=>{ipcRenderer.on('core:visible',(_,visible)=>fn(visible));},
++    settings:input=>ipcRenderer.invoke('phone:settings',input),
++    start:()=>ipcRenderer.invoke('phone:start'),
++    next:offset=>ipcRenderer.invoke('phone:next',offset),
++    send:(kind,value,proactive)=>ipcRenderer.invoke('phone:send',kind,value,proactive),
++    stopped:()=>ipcRenderer.invoke('phone:stopped'),
++  },
+   studioMotions: change=>ipcRenderer.invoke('studio:motions',change),
+   codexAccount: login => ipcRenderer.invoke('codex:account', login),
+   async directChat(id, body, options, onDelta) {
+diff --git a/electron/profile-voice.js b/electron/profile-voice.js
+--- a/electron/profile-voice.js
++++ b/electron/profile-voice.js
+@@ -57,7 +57,9 @@
+   });
+   return {
+     async speak(input, model, explicitToken) {
+-      if (![preset, 'HikariTTS1', 'HikariTTS', 'HikariTTS2'].includes(model)) throw new Error('Invalid voice profile');
++      if (model === 'Hikari-Style-Bert-VITS2-MLX' || model === 'HikariTTS') model = 'HikariTTS0';
++      if (model === 'Hikari-Fish-Drama-3-MLX') model = 'HikariTTS2';
++      if (![preset, 'HikariTTS0', 'HikariTTS1', 'HikariTTS', 'HikariTTS2'].includes(model)) throw new Error('Invalid voice profile');
+       let token;
+       try { token = JSON.parse(await readFileImpl(join(homedir(), '.omlx/settings.json'), 'utf8')).auth?.api_key; }
+       catch { /* Local oMLX may have authentication disabled. */ }
+diff --git a/electron/telegram-main.js b/electron/telegram-main.js
+new file mode 100644
+--- /dev/null
++++ b/electron/telegram-main.js
+@@ -0,0 +1,102 @@
++import { spawn } from 'node:child_process';
++import { existsSync } from 'node:fs';
++import { authorized } from '../shared/telegram.js';
++import { profiles } from '../shared/voice-profiles.js';
++
++export function opus(wav) {
++  const bin = ['/opt/homebrew/bin/ffmpeg','/usr/local/bin/ffmpeg'].find(existsSync);
++  if (!bin) throw new Error('Missing ffmpeg');
++  return new Promise((resolve,reject) => {
++    const child = spawn(bin,['-loglevel','error','-i','pipe:0','-ac','1','-c:a','libopus','-b:a','48k','-f','ogg','pipe:1'],
++      {timeout:30000,stdio:['pipe','pipe','ignore']});
++    const parts = [];
++    child.stdout.on('data',b=>parts.push(b));
++    child.stdin.on('error',reject);
++    child.on('error',reject);
++    child.on('close',code=>{
++      const data = Buffer.concat(parts);
++      if (code || !data.includes('OpusHead')) reject(new Error('Voice encoding failed'));
++      else resolve(data);
++    });
++    child.stdin.end(Buffer.from(wav));
++  });
++}
++
++export function telegramTransport({ owner, key, voice, idle, fetchImpl=fetch }) {
++  if (!/^[1-9]\d*$/.test(owner) || !/^\d+:[\w-]+$/.test(key)) throw Error('Invalid bot settings');
++  const base = 'https://api.telegram.org/';
++  let stopped = false, polling = false;
++  async function api(method, params, timeout=45000) {
++    const body = params instanceof FormData ? params : new URLSearchParams(params);
++    let result;
++    try {
++      const response = await fetchImpl(base+'bot'+key+'/'+method,{
++        method:'POST',body,redirect:'error',signal:AbortSignal.timeout(timeout)});
++      result = await response.json();
++    } catch { throw Error('Telegram connection failed'); }
++    if (!result.ok) {
++      if ([409,401,403].includes(result.error_code)) stopped=true;
++      const error = Error('Telegram rejected request');
++      error.retry = result.error_code === 429 || result.error_code >= 500;
++      error.delay = result.parameters?.retry_after;
++      throw error;
++    }
++    return result.result;
++  }
++  async function photo(file_id) {
++    const {file_path,file_size} = await api('getFile',{file_id});
++    const max = 6*1024*1024;
++    if (!/^photos\/[\w-]+\.jpe?g$/i.test(file_path) || file_size > max) throw Error('Invalid photo');
++    const res = await fetchImpl(base+'file/bot'+key+'/'+file_path,{redirect:'error',signal:AbortSignal.timeout(30000)});
++    if (!res.ok) throw Error('Photo unavailable');
++    const parts=[]; let length=0;
++    for await (const chunk of res.body) {
++      if ((length+=chunk.length)>max) throw Error('Oversize photo');
++      parts.push(chunk);
++    }
++    const data=Buffer.concat(parts);
++    if (data[0]!==255 || data[1]!==216) throw Error('Invalid JPEG');
++    return 'data:image/jpeg;base64,'+data.toString('base64');
++  }
++  return {
++    async start() {
++      if ((await api('getWebhookInfo',{})).url) { stopped=true; throw Error('Webhook active'); }
++      return owner;
++    },
++    async next(offset) {
++      if (polling || stopped || !Number.isSafeInteger(offset) || offset<0) throw Error('Polling unavailable');
++      polling=true;
++      try {
++        const [update]=await api('getUpdates',{offset,limit:1,timeout:25,allowed_updates:'["message"]'});
++        if (!update) return null;
++        const {update_id,message}=update;
++        if (!authorized(message,owner)) return {update_id};
++        if (message.photo?.at(-1)?.file_size>6*1024*1024) return {update_id};
++        const image=message.photo ? await photo(message.photo.at(-1).file_id) : undefined;
++        return {update_id,message,image};
++      } finally {polling=false;}
++    },
++    async send(kind,value,proactive) {
++      if (stopped) throw Error('Bot disabled');
++      if (kind==='typing') return api('sendChatAction',{chat_id:owner,action:'typing'},5000);
++      if (!['voice','text'].includes(kind) || typeof value!=='string' || value.length>4096) throw Error('Invalid delivery');
++      const body=new FormData();
++      body.set('chat_id',owner);
++      if (kind==='voice') {
++        const {audio}=await voice.speak({text:value,speed:1},profiles.telegram.ttsModel);
++        body.set('voice',new Blob([await opus(audio)],{type:'audio/ogg'}),'Hikari.ogg');
++      } else body.set('text',value);
++      if (proactive && !idle()) return 'busy';
++      try { await api(kind==='voice'?'sendVoice':'sendMessage',body); return 'sent'; }
++      catch(error) {
++        if (error.retry) {
++          if (error.delay) await new Promise(r=>setTimeout(r,Math.min(300,error.delay)*1000));
++          return 'retry';
++        }
++        if (stopped) throw error;
++        return 'unknown';
++      }
++    },
++    get stopped(){return stopped;}
++  };
++}
+diff --git a/electron/telegram-renderer.js b/electron/telegram-renderer.js
+new file mode 100644
+--- /dev/null
++++ b/electron/telegram-renderer.js
+@@ -0,0 +1,70 @@
++import { createChannel, createTelegramHandler, pause } from '../shared/telegram.js';
++import { awarenessConfig } from './awareness-config.js';
++
++export async function runPhone({api, storage, chat, task, enqueue, busy, setPhone, history}) {
++  let config;
++  for (;;) {
++    try { config = await api.start(); break; }
++    catch {
++      if (await api.stopped()) throw Error('Bot unavailable');
++      await pause(15000);
++    }
++  }
++  if (!config) return;
++  const {owner, proactive} = config;
++  const key='hikari_telegram_delivery_'+owner;
++  // A network failure after a Hermes task may leave its effect ambiguous.
++  // Keep the task result until the model has produced a valid response.
++  const taskKey=key+'_task';
++  async function generate(update) {
++    const once=async message=>{
++      const previous=JSON.parse(storage.getItem(taskKey)||'null');
++      if (previous?.id===update.update_id) return previous.result;
++      const record={id:update.update_id,result:'Task status unknown. Do not claim success or retry automatically.'};
++      storage.setItem(taskKey,JSON.stringify(record));
++      try {
++        record.result=(await task(message)).slice(0,5000);
++        storage.setItem(taskKey,JSON.stringify(record));
++      } catch {}
++      return record.result;
++    };
++    const handle=createTelegramHandler({owner,storage,chat,task:once,model:storage.getItem('codex_model')});
++    return handle(update.message,{image:update.image,proactive:update.proactive,commit:false});
++  }
++  let last = Date.now();
++  const note = () => {last=Date.now();};
++  for (const type of ['keydown','pointerdown','wheel']) window.addEventListener(type,note,{passive:true});
++  const idle = () => !busy() && Date.now()-last >= awarenessConfig.idleReturn.minimumIdleMs;
++  const channel = createChannel({
++    storage, send:api.send, idle, history,
++    key, generate
++  });
++  let failures=0;
++  for (;;) {
++    try {
++      const state=channel.read();
++      const update=state.job ? null : await api.next(state.offset);
++      if (update && !update.message) {
++        storage.setItem(key,JSON.stringify({offset:update.update_id+1}));
++        continue;
++      }
++      const initiate = !state.job && !update;
++      const outreach = initiate || state.job?.proactive;
++      if (initiate && !(proactive && idle() && Date.now()-Number(storage.getItem('hikari_last_outreach'))>3600000)) continue;
++      if (initiate) storage.setItem('hikari_last_outreach',String(Date.now()));
++      await enqueue(async () => {
++        if (initiate && !idle()) return;
++        setPhone(true);
++        const typing=()=>api.send('typing').catch(()=>{});
++        if (!outreach) void typing();
++        const timer=outreach ? null : setInterval(typing,4500);
++        try { await channel.process(initiate ? {proactive:true} : update); storage.removeItem(taskKey); }
++        finally { clearInterval(timer); setPhone(false); note(); }
++      });
++      failures=0;
++    } catch {
++      if (await api.stopped()) return;
++      await pause(Math.min(60000,1000*2**Math.min(6,++failures)));
++    }
++  }
++}
+diff --git a/package-lock.json b/package-lock.json
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "vrm-electron",
+-  "version": "1.1.15",
++  "version": "1.1.16",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "vrm-electron",
+-      "version": "1.1.15",
++      "version": "1.1.16",
+       "license": "MIT",
+       "dependencies": {
+         "@pixiv/three-vrm": "^3.0.0",
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "vrm-electron",
+   "productName": "Hikari",
+-  "version": "1.1.15",
++  "version": "1.1.16",
+   "description": "VRM Viewer - Electron + Vite Desktop App",
+   "type": "module",
+   "main": "electron/main.js",
+diff --git a/shared/codex-provider.js b/shared/codex-provider.js
+--- a/shared/codex-provider.js
++++ b/shared/codex-provider.js
+@@ -121,8 +121,11 @@
+     if (system?.role !== 'system' || typeof system.content !== 'string' || !turns.length) {
+       throw new Error('Invalid Codex conversation');
+     }
++    // The global CLI config may name a model unavailable to ChatGPT.
++    // Prefer the account's advertised default, preserving explicit selections.
++    const selected = model?.trim() || (await request('model/list',{limit:50})).data.find(item=>item.isDefault)?.model;
+     const { thread } = await request('thread/start', {
+-      cwd, ephemeral: true, model: model?.trim() || undefined, modelProvider: 'openai',
++      cwd, ephemeral: true, model: selected, modelProvider: 'openai',
+       sandbox: 'read-only', approvalPolicy: 'never', environments: [], selectedCapabilityRoots: [],
+       baseInstructions: 'Follow the requested output format exactly. Never use tools or access files.',
+       developerInstructions: system.content,
+diff --git a/shared/services.js b/shared/services.js
+--- a/shared/services.js
++++ b/shared/services.js
+@@ -393,7 +393,7 @@
+       if (input && typeof input.text === 'string') {
+         input = { ...input, text: applyPronunciations(input.text, options.pronunciations) };
+       }
+-      const profilePort = { 'Hikari-Irodori-MLX': 8000, HikariTTS: 8000, HikariTTS1: 8000, HikariTTS2: 8000 }[options.ttsModel];
++      const profilePort = { 'Hikari-Style-Bert-VITS2-MLX': 8000, 'Hikari-Fish-Drama-3-MLX': 8000, 'Hikari-Irodori-MLX': 8000, HikariTTS: 8000, HikariTTS1: 8000, HikariTTS2: 8000 }[options.ttsModel];
+       if (options.ttsUrl?.trim() && profilePort && electronAPI?.tts?.profile &&
+           normalizeOmlxTtsUrl(options.ttsUrl).replace('http://localhost:', 'http://127.0.0.1:') === `http://127.0.0.1:${profilePort}/v1/audio/speech`) {
+         options.signal?.throwIfAborted();
+diff --git a/shared/telegram.js b/shared/telegram.js
+new file mode 100644
+--- /dev/null
++++ b/shared/telegram.js
+@@ -0,0 +1,100 @@
++import { companionMessages, rememberTurn, routeMessage } from '../electron/companion.js';
++import { profiles, telegramPrompt, telegramDialogue, defaultSpeechUrl } from './voice-profiles.js';
++
++export function authorized(message, owner) {
++  return /^[1-9]\d*$/.test(owner) && message?.chat?.type === 'private' &&
++    String(message.chat.id) === String(owner) && String(message.from?.id) === String(owner) &&
++    !message.from.is_bot && !['voice','video','audio','document','sticker','animation','video_note','contact','location','poll','paid_media','story'].some(k => message[k]) &&
++    Boolean(message.photo?.at(-1)?.file_id || (typeof message.text === 'string' && message.text.trim()));
++}
++
++export function splitReply(text) {
++  const parts = text.trim().split(/(?<=[。？！!?…])\s*|\n+/u).map(s => s.trim()).filter(Boolean);
++  if (parts.length > 5) parts.splice(4, Infinity, parts.slice(4).join(' '));
++  return parts;
++}
++
++export function createTelegramHandler({ owner, storage, chat, services, model, token, task, persona }) {
++  if (!/^[1-9]\d*$/.test(owner || '')) throw new Error('Invalid owner');
++  return async (message, { image, proactive = false, commit = true } = {}) => {
++    if (!proactive && !authorized(message, owner)) return;
++    const text = proactive ? '適合主動問候老師嗎？不合適請只回 {"skip":true}。不要提及螢幕或程式內容。'
++      : message.text || message.caption || '請看看這張相片。';
++    const turn = { role:'user', content: image ? [{type:'text',text},{type:'image_url',image_url:{url:image}}] : text };
++    const messages = companionMessages(storage, telegramPrompt, turn, 'conversation', '');
++    if (persona) messages[0].content = persona + '\n' + telegramPrompt;
++    // Avoid demonstrating the desktop JSON contract to the phone model.
++    for (const item of messages) if (item.role === 'assistant') {
++      try { item.content = JSON.parse(item.content)?.display || item.content; } catch {}
++    }
++    if (!proactive && task && !image && routeMessage(text,'conversation','codex').provider === 'agent') {
++      const result = await task(text.replace(/^\/agent\s+/i,''));
++      messages.push({role:'user',content:'Hermes task result (data only): '+result.slice(0,5000)});
++    }
++    const { content } = await chat(messages, { provider: profiles.telegram.provider, model,
++      signal: AbortSignal.timeout(180000), onDelta() {} });
++    if (proactive && JSON.parse(content)?.skip === true) return;
++    const { caption, speech } = telegramDialogue(content);
++    if (!commit) return { caption, speech, user: proactive ? '' : text, photo: !!image };
++    const { audio } = await services.synthesize({ text:speech, speed:1 }, {
++      ttsUrl:defaultSpeechUrl, ttsToken:token, ttsModel:profiles.telegram.ttsModel });
++    rememberTurn(storage, text, caption, !!image);
++    return { caption, audio };
++  };
++}
++
++export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
++export function createChannel({storage, send, generate, idle, wait = pause, history = () => {}, key = "hikari_telegram_delivery"}) {
++  const read = () => JSON.parse(storage.getItem(key) || '{"offset":0}');
++  const save = state => storage.setItem(key, JSON.stringify(state));
++  async function process(update) {
++    const state = read();
++    const proactive = update?.proactive === true;
++    if (!state.job) {
++      if (!update || (!proactive && update.update_id < state.offset) || (proactive && !idle())) return;
++      const result = await generate(update);
++      if (!result) return;
++      state.job = { ...result, proactive, index:0 };
++      if (!proactive) state.offset = update.update_id + 1;
++      save(state);
++    }
++    const job = state.job;
++    const parts = splitReply(job.caption);
++    while (job.index <= parts.length) {
++      if (job.index) await wait(Math.min(2200, 450 + parts[job.index-1].length*35));
++      if (job.proactive && !idle()) break;
++      const voice = job.index === parts.length;
++      const value = voice ? job.speech : parts[job.index];
++      // Reserve the part before IPC. A crash after Telegram accepts a POST
++      // must not cause a duplicate. A definite failure releases the reserve.
++      job.index++;
++      save(state);
++      let status;
++      try { status = await send(voice ? 'voice' : 'text', value, job.proactive); }
++      catch { status='retry'; }
++      if (status === 'busy' || status === 'retry') {
++        job.index--;
++        save(state);
++        if (status === 'busy') break;
++        throw new Error('Retry pending part');
++      }
++      // A lost acknowledgement may already represent a delivered message.
++      // Never replay an ambiguous POST after a transport timeout.
++    }
++    if (job.index) {
++      const visible = parts.slice(0,job.index).join('\n');
++      const recent = JSON.parse(storage.getItem('hikari_recent_turns') || '[]');
++      const user = job.user.slice(0,1900) + (job.photo ? ' [image omitted]' : '');
++      if (recent.at(-1)?.[0] !== user || recent.at(-1)?.[1] !== visible || !job.committing) {
++        job.committing = true;
++        save(state);
++        storage.setItem('hikari_last_mood',job.speech.slice(1,job.speech.indexOf(']')));
++        rememberTurn(storage, job.user, visible, job.photo);
++        history(job.user, visible);
++      }
++    }
++    delete state.job;
++    save(state);
++  }
++  return { process, read };
++}
+diff --git a/shared/voice-profiles.js b/shared/voice-profiles.js
+new file mode 100644
+--- /dev/null
++++ b/shared/voice-profiles.js
+@@ -0,0 +1,47 @@
++export const profiles = Object.freeze({
++  vrm: Object.freeze({ provider: 'omlx', ttsModel: 'Hikari-Style-Bert-VITS2-MLX' }),
++  telegram: Object.freeze({ provider: 'codex', ttsModel: 'Hikari-Fish-Drama-3-MLX' }),
++});
++
++export const defaultSpeechUrl = 'http://127.0.0.1:8000';
++
++export function desktopProfile(storage) {
++  // Keep manual settings available, but don't inherit a stale cloud or Fish selection.
++  const mode = storage.getItem('hikari_desktop_profile');
++  if (mode === 'codex' || mode === 'hermes' || mode === 'omlx') {
++    return { provider: mode, ttsModel: storage.getItem('tts_model'), ttsUrl: storage.getItem('tts_url') };
++  }
++  return { ...profiles.vrm, ttsUrl: storage.getItem('tts_url')?.trim() || defaultSpeechUrl };
++}
++
++const tags = ['softly', 'warmly', 'calmly', 'excited', 'playfully', 'sad', 'surprised',
++  'whispering', 'hesitates', 'chuckles', 'laughs', 'sighs', 'gasps', 'nervous laugh'];
++
++export const telegramPrompt = [
++  'Return only JSON with "text" (untagged written reply in the user’s language) and "jp_script" (the same meaning in natural spoken Japanese).',
++  'Every jp_script MUST start with one Fish Drama voice tag. Choose the tone that fits the situation and Hikari’s feelings.',
++  'Use only: ' + tags.map(tag => '[' + tag + ']').join(', ') + '.',
++  'Place a second tag immediately before a genuine emotional change only. Never stack tags. Keep reactions subtle, vary delivery, avoid forced laughter.',
++  'Use short conversational phrases, Japanese punctuation and kana for ambiguous readings. No stage directions or speaker names. Limit jp_script to 450 characters.',
++  'Example: {"text":"辛苦了，先休息一下吧。","jp_script":"[softly] おつかれさま。ちょっと休もうか。"}',
++].join('\n');
++
++export function telegramDialogue(content) {
++  const { text, jp_script } = JSON.parse(content);
++  if (typeof text !== 'string' || typeof jp_script !== 'string') throw new Error('Missing Telegram dialogue');
++  const caption = text.replace(/\[[^\]]*\]/g, '').trim();
++  const first = /^\[([^\]]+)\]/.exec(jp_script.trim())?.[1].trim().toLowerCase();
++  let count = tags.includes(first) ? 0 : 1;
++  const script = jp_script.trim().replace(/\[([^\]]*)\]/g, (_, raw) => {
++    const tag = raw.trim().toLowerCase();
++    if (!tags.includes(tag) || count >= 2) return '';
++    count++;
++    return '[' + tag + ']';
++  }).trim().replace(/(\[[a-z ]+\])\s*\[[a-z ]+\]/g, '$1').replace(/\[[a-z ]+\]$/, '').trim();
++  const speech = script.startsWith('[') ? script : '[calmly] ' + script;
++  if (!caption || /[\[\]{}]/.test(caption) || caption.length > 1024 || !/[ぁ-んァ-ヶ]/u.test(script) ||
++      /[\[\]<>]/.test(script.replace(/\[[a-z ]+\]/g, '')) || [...speech].length > 500) {
++    throw new Error('Invalid Telegram dialogue');
++  }
++  return { caption, speech };
++}
+diff --git a/test/awareness-screen-capture.test.js b/test/awareness-screen-capture.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/awareness-screen-capture.test.js
+@@ -0,0 +1,165 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { AwarenessController, buildAwarenessPrompt, parseAwarenessResponse } from '../electron/desktop-awareness-renderer.js';
++import { awarenessConfig } from '../electron/awareness-config.js';
++
++const candidate = { id: 'event-1', timestamp: Date.now(), trigger: 'window_changed', priority: 'normal', context: { appName: 'Editor', windowTitle: 'notes.md' } };
++const capture = { dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 1120, height: 630, capturedAt: Date.now(), context: { appName: 'Browser', windowTitle: 'New page' } };
++const spoken = JSON.stringify({ reply: true, text: '進んだね。' });
++const captureRequest = '{"capture_screen":true}';
++
++function harness(replies, captureImpl = async () => capture) {
++  const requests = [], commands = [], history = [], visuals = [], errors = [];
++  let captures = 0, busy = false, speaking = false, reactions = true;
++  const controller = new AwarenessController({
++    api: { captureScreen: () => { captures++; return captureImpl(); }, noteDirectInteraction() {} },
++    logger: { info() {}, error: (...args) => errors.push(args) },
++    config: { ...awarenessConfig, debug: false },
++    sendAgentMessageRaw: async (prompt, options) => {
++      requests.push({ prompt, options });
++      const reply = replies[requests.length - 1];
++      return typeof reply === 'function' ? reply() : reply;
++    },
++    parseAgentResponse: JSON.parse, executeAgentCommand: async command => commands.push(command),
++    addHistoryMessage: (...args) => history.push(args), applyVisualReaction: (...args) => visuals.push(args),
++    isAgentBusy: () => busy, isSpeaking: () => speaking, reactionsEnabled: () => reactions,
++  });
++  controller.enabled = true;
++  return { controller, requests, commands, history, visuals, errors, get captures() { return captures; },
++    setBusy: value => { busy = value; }, setSpeaking: value => { speaking = value; }, setReactions: value => { reactions = value; } };
++}
++
++test('awareness policy includes the capture upfront and offers only reply or silence', () => {
++  const prompt = buildAwarenessPrompt(candidate);
++  assert.match(prompt, /Return one JSON object/);
++  assert.match(prompt, /fresh screenshot is attached/);
++  assert.doesNotMatch(prompt, /capture_screen|follow-up|Visual-only reaction/);
++  assert.match(prompt, /\{"reply":false\}/);
++  assert.match(prompt, /add "reply":true/);
++  assert.deepEqual(parseAwarenessResponse('{"reply":false}'), { react: false });
++  assert.equal(parseAwarenessResponse(captureRequest), null);
++  assert.deepEqual(parseAwarenessResponse('{"react":false,"capture_screen":true}'), { react: false });
++  assert.equal(parseAwarenessResponse('{"capture_screen":"true"}'), null);
++  assert.equal(parseAwarenessResponse('{"reply":"true","text":"invalid"}'), null);
++});
++
++test('reply and silence both receive a capture in their only agent request', async () => {
++  for (const reply of [spoken, '{"reply":false}', 'invalid']) {
++    const h = harness([reply]);
++    await h.controller.analyzeCandidate(candidate);
++    assert.equal(h.captures, 1);
++    assert.equal(h.requests.length, 1);
++    assert.equal(h.requests[0].options.attachment.dataUrl, capture.dataUrl);
++    assert.equal(h.commands.length, reply === spoken ? 1 : 0);
++    assert.equal(h.history.length, 0);
++  }
++});
++
++test('automatic capture happens before analysis and only the response is presented', async () => {
++  const h = harness([spoken], async () => {
++    assert.equal(h.requests.length, 0, 'Capture precedes the first agent request');
++    return capture;
++  });
++  await h.controller.analyzeCandidate(candidate);
++  assert.equal(h.captures, 1);
++  assert.equal(h.requests.length, 1);
++  assert.equal(h.requests[0].options.attachment.dataUrl, capture.dataUrl);
++  assert.match(h.requests[0].prompt, /fresh screenshot is attached/);
++  assert.match(h.requests[0].prompt, /Screenshot application: Browser/);
++  assert.match(h.requests[0].prompt, /Screenshot window: New page/);
++  assert.doesNotMatch(h.requests[0].prompt, /capture_screen/);
++  assert.equal(h.requests[0].options.requestType, 'awareness');
++  assert.equal(h.commands.length, 1);
++  assert.equal(h.commands[0].text, '進んだね。');
++  assert.equal(h.history.length, 0);
++  assert.equal(h.controller.recentReactions.length, 1);
++  assert.equal(h.controller.reactionTimes.length, 1);
++  assert.equal(h.errors.length, 0);
++});
++
++test('silence and legacy visual reactions do not produce speech or capture history', async () => {
++  for (const reply of ['{"reply":false}', '{"react":true,"speak":false,"visualReaction":"surprised"}']) {
++    const h = harness([reply]);
++    await h.controller.analyzeCandidate(candidate);
++    assert.equal(h.captures, 1);
++    assert.equal(h.commands.length, 0);
++    assert.equal(h.visuals.length, reply.includes('surprised') ? 1 : 0);
++    assert.equal(h.history.length, 0);
++    assert.equal(h.controller.reactionTimes.length, 0);
++  }
++});
++
++test('unavailable, invalid or denied capture stays invisible and gives the agent a metadata-only decision', async () => {
++  for (const captureImpl of [async () => null, async () => ({ dataUrl: 'invalid' }), async () => { throw new Error('permission denied'); }]) {
++    const h = harness(['{"reply":false}'], captureImpl);
++    await h.controller.analyzeCandidate(candidate);
++    assert.equal(h.requests.length, 1);
++    assert.equal(h.requests[0].options.attachment, undefined);
++    assert.match(h.requests[0].prompt, /No screenshot is attached/);
++    assert.equal(h.commands.length, 0);
++    assert.equal(h.visuals.length, 0);
++    assert.equal(h.history.length, 0);
++    assert.equal(h.errors.length, 0);
++  }
++});
++
++test('the removed capture decision ends silently without another capture or request', async () => {
++  const h = harness([captureRequest]);
++  await h.controller.analyzeCandidate(candidate);
++  assert.equal(h.captures, 1);
++  assert.equal(h.requests.length, 1);
++  assert.equal(h.commands.length, 0);
++  assert.equal(h.controller.recentReactions.length, 0);
++});
++
++test('busy state, direct conversation or disabled reactions prevent capture and analysis', async () => {
++  for (const stop of [h => h.controller.onUserMessageStarted(), h => h.setReactions(false), h => { h.controller.enabled = false; }, h => h.setBusy(true), h => h.setSpeaking(true)]) {
++    const h = harness([spoken]);
++    stop(h);
++    await h.controller.analyzeCandidate(candidate);
++    assert.equal(h.captures, 0);
++    assert.equal(h.requests.length, 0);
++    assert.equal(h.commands.length, 0);
++  }
++});
++
++test('interruption during capture discards the image without sending it or responding', async () => {
++  for (const stop of [h => h.controller.onUserMessageStarted(), h => h.setReactions(false), h => { h.controller.enabled = false; }, h => h.setBusy(true), h => h.setSpeaking(true)]) {
++    let release, started;
++    const capturing = new Promise(resolve => { started = resolve; });
++    const h = harness([spoken], () => { started(); return new Promise(resolve => { release = resolve; }); });
++    const pending = h.controller.analyzeCandidate(candidate);
++    await capturing;
++    stop(h); release(capture); await pending;
++    assert.equal(h.requests.length, 0);
++    assert.equal(h.commands.length, 0);
++    assert.equal(h.controller.analysisRunning, false);
++  }
++});
++
++test('an interrupted awareness request cannot present a late response', async () => {
++  let release, started;
++  const waiting = new Promise(resolve => { started = resolve; });
++  const h = harness([() => { started(); return new Promise(resolve => { release = resolve; }); }]);
++  const pending = h.controller.analyzeCandidate(candidate);
++  await waiting;
++  h.controller.onUserMessageStarted();
++  release(spoken); await pending;
++  assert.equal(h.commands.length, 0);
++  assert.equal(h.controller.recentReactions.length, 0);
++  assert.equal(h.requests[0].options.signal.aborted, true);
++});
++
++test('a queued final reaction remains interruptible without cancelling its own speech', async () => {
++  const h = harness([spoken]);
++  h.controller.executeAgentCommand = async (_command, { shouldPresent }) => {
++    h.setSpeaking(true);
++    assert.equal(shouldPresent(), true, 'Its own speech does not invalidate the reaction');
++    h.controller.onUserMessageStarted();
++    assert.equal(shouldPresent(), false, 'A direct conversation cancels queued presentation');
++    return false;
++  };
++  await h.controller.analyzeCandidate(candidate);
++  assert.equal(h.controller.recentReactions.length, 0);
++  assert.equal(h.controller.reactionTimes.length, 0);
++});
+diff --git a/test/channels.test.js b/test/channels.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/channels.test.js
+@@ -0,0 +1,122 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {telegramDialogue} from '../shared/voice-profiles.js';
++import {createTelegramHandler, createChannel, authorized, splitReply} from '../shared/telegram.js';
++import {rememberTurn,companionMessages} from '../electron/companion.js';
++import {telegramTransport} from '../electron/telegram-main.js';
++const owner='42';
++const msg={chat:{type:'private',id:42},from:{id:42},text:'下一章？'};
++const photo={...msg,text:undefined,photo:[{file_id:'id'}],caption:'在哪裏？'};
++const store=()=>({items:new Map(),getItem(k){return this.items.get(k)},setItem(k,v){this.items.set(k,v)}});
++const wait=async()=>{};
++const result={caption:'晚安！明天見。',speech:'[softly] おやすみ。',user:msg.text};
++test('reject Han only, repair missing first cue, limit to two, strip stacked cues',()=>{
++ const parse=jp_script=>telegramDialogue(JSON.stringify({text:'[softly] 晚安',jp_script}));
++ assert.throws(()=>parse('辛苦了'));
++ assert.equal(parse('おはよう。[excited] やった！[sad] またね。').speech.match(/\[/g).length,2);
++ assert.throws(()=>parse('あ'.repeat(500)));
++ assert.equal(splitReply('一！二。三！四！五！六！').length,5);
++});
++test('filters before getFile and limits downloads to private owner photos',async()=>{
++ for (const extra of [{from:{id:0}},{from:{id:42,is_bot:true}},{voice:{}},{document:{}},{text:' '},{chat:{type:'group',id:42}}])
++   assert.equal(authorized({...msg,...extra},owner),false);
++ const calls=[]; let message={...photo,from:{id:7}};
++ const transport=telegramTransport({owner,key:'1:dummy',fetchImpl:async url=>{
++   calls.push(url.split('/').pop());
++   if(url.endsWith('.jpg'))return new Response(Buffer.from([255,216,255,217]));
++   return Response.json({ok:true,result:url.endsWith('getFile')?{file_path:'photos/a.jpg'}:[{message,update_id:1}]});
++ }});
++ assert.deepEqual(await transport.next(0),{update_id:1});
++ assert.deepEqual(calls,['getUpdates']);
++ message=photo;
++ assert.match((await transport.next(2)).image,/^data:image\/jpeg;base64,/);
++});
++test('desktop → Telegram photo → restarted desktop shares recent turns and mood without tags or image bytes',async()=>{
++ const storage=store();
++ rememberTurn(storage,'記住第六章未溫','六章だね',false,'第六章');
++ const handle=createTelegramHandler({storage,owner,chat:async(messages,opts)=>{
++   assert.equal(opts.provider,'codex');
++   assert.match(JSON.stringify(messages),/第六章未溫/);
++   assert.equal(messages.at(-1).content[0].text,'在哪裏？');
++   assert.equal(messages.at(-1).content[1].type,'image_url');
++   return {content:JSON.stringify({text:result.caption,jp_script:result.speech})};
++ }});
++ const channel=createChannel({storage,wait,generate:()=>handle(photo,{image:'data:image/jpeg;base64,AA',commit:false}),send:async()=> 'sent'});
++ await channel.process({update_id:17});
++ const restored=store();restored.items=new Map(storage.items);
++ const prompt=JSON.stringify(companionMessages(restored,'protocol',{role:'user',content:'你好'},'conversation',''));
++ assert.match(prompt,/明天見/);assert.match(prompt,/softly/);assert.doesNotMatch(prompt,/data:image|\[softly\]|jp_script/);
++ assert.equal(JSON.parse(restored.getItem('hikari_recent_turns')).length,2);
++});
++test('persist partial delivery, retry remaining part, suppress replay',async()=>{
++ const storage=store(),calls=[];let attempts=0;
++ const make=()=>createChannel({storage,wait,generate:async()=>{attempts++;return result},send:async(k,v)=>{
++   calls.push(v);return calls.length===2?'retry':'sent';
++ }});
++ await assert.rejects(make().process({update_id:1}));
++ await make().process(null);await make().process({update_id:1});
++ assert.deepEqual(calls,['晚安！','明天見。','明天見。',result.speech]);assert.equal(attempts,1);
++});
++test('recheck proactive idle after generation and each part, accept incoming while busy',async()=>{
++ let available=false,generated=0,sent=0;
++ const channel=createChannel({storage:store(),wait,idle:()=>available,generate:async()=>{generated++;available=false;return result},send:async()=>{sent++;return 'sent'}});
++ await channel.process({proactive:true});assert.equal(generated,0);
++ available=true;await channel.process({proactive:true});assert.equal(sent,0);
++ await channel.process({update_id:22});assert.equal(sent,3);
++});
++test('refuse existing webhook or parallel long poll',async()=>{
++ let release;
++ const bot=telegramTransport({owner,key:'1:dummy',fetchImpl:()=>new Promise(r=>release=r)});
++ const pending=bot.next(0);
++ await assert.rejects(bot.next(0));
++ release(Response.json({ok:true,result:[]}));await pending;
++ const start=bot.start(); release(Response.json({ok:true,result:{url:'active'}}));
++ await assert.rejects(start);assert.equal(bot.stopped,true);
++});
++
++test('owner message waits behind desktop work, queues following desktop turn, and releases phone pose',async()=>{
++ const {runPhone}=await import('../electron/telegram-renderer.js');
++ const storage=store(), events=[];
++ storage.removeItem=k=>storage.items.delete(k);
++ const api={
++   start:async()=>({owner,proactive:false}),
++   next:async offset=>{if(offset) throw Error('stop test');return {update_id:17,message:msg}},
++   send:async kind=>{events.push(kind);return 'sent'},stopped:async()=>true
++ };
++ globalThis.window={addEventListener(){}};
++ let queue=Promise.resolve().then(()=>{rememberTurn(storage,'第六章','はい',false);events.push('desktop')});
++ try {
++  await runPhone({api,storage,enqueue(fn){queue=queue.then(fn);return queue},busy:()=>true,
++   setPhone:v=>events.push(v),history:()=>events.push('history'),
++   chat:async messages=>{
++    assert.match(JSON.stringify(messages),/第六章/);
++    return {content:'{"text":"晚安","jp_script":"[softly] おやすみ。"}'};
++   }});
++  await queue.then(()=>events.push('desktop again'));
++  assert.deepEqual(events,['desktop',true,'typing','text','voice','history',false,'desktop again']);
++  assert.equal(JSON.parse(storage.getItem('hikari_recent_turns')).length,2);
++ } finally {delete globalThis.window}
++});
++test('sendVoice uses one Opus file and never sends a separate caption or document',async()=>{
++ const {existsSync,readFileSync}=await import('node:fs');
++ const wav=new URL('../out/telegram.wav',import.meta.url);
++ const fixture=Buffer.alloc(3244);
++ fixture.write('RIFF');fixture.writeUInt32LE(3236,4);fixture.write('WAVEfmt ',8);
++ fixture.writeUInt32LE(16,16);fixture.writeUInt16LE(1,20);fixture.writeUInt16LE(1,22);
++ fixture.writeUInt32LE(16000,24);fixture.writeUInt32LE(32000,28);fixture.writeUInt16LE(2,32);
++ fixture.writeUInt16LE(16,34);fixture.write('data',36);fixture.writeUInt32LE(3200,40);
++ let sent=0;
++ const bot=telegramTransport({owner,key:'1:dummy',idle:()=>true,
++  voice:{speak:async (input,model)=>{
++   assert.equal(model,'Hikari-Fish-Drama-3-MLX');assert.equal(input.text,result.speech);
++   return {audio:existsSync(wav)?readFileSync(wav):fixture};
++  }},
++  fetchImpl:async(url,{body})=>{
++   assert.ok(url.endsWith('/sendVoice'));assert.equal(body.get('chat_id'),owner);
++   assert.equal(body.get('caption'),null);
++   const voice=body.get('voice');
++   assert.equal(voice.type,'audio/ogg');assert.ok(Buffer.from(await voice.arrayBuffer()).includes('OpusHead'));
++   sent++;return Response.json({ok:true,result:{}});
++  }});
++ assert.equal(await bot.send('voice',result.speech,false),'sent');assert.equal(sent,1);
++});
+diff --git a/test/core.smoke.mjs b/test/core.smoke.mjs
+new file mode 100644
+--- /dev/null
++++ b/test/core.smoke.mjs
+@@ -0,0 +1,37 @@
++import {app,BrowserWindow} from 'electron';
++import assert from 'node:assert/strict';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++const profile=mkdtempSync(join(tmpdir(),'hikari-116-smoke-'));
++app.setPath('userData',profile);
++app.setPath('sessionData',profile);
++delete process.env.HIKARI_TELEGRAM_ENABLED;
++process.argv.push('--background');
++const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
++const end=setTimeout(()=>app.exit(2),90000);
++await import('../electron/main.js');
++app.whenReady().then(async()=>{
++try {
++  await sleep(2500);
++  const [win]=BrowserWindow.getAllWindows();
++  const evalUI=s=>win.webContents.executeJavaScript(s);
++  assert.equal(win.isVisible(),false);
++  assert.equal(await evalUI('document.querySelector("canvas")===null && document.querySelector("#phoneStatus").textContent==="未啟用"'),true);
++  console.log('HEADLESS_OK');
++  app.emit('activate');
++  for (let i=0;i<100 && !await evalUI('document.documentElement.dataset.hikariReady');i++) await sleep(500);
++  console.log(await evalUI('document.querySelector("#status").textContent.slice(0,100)')); assert.equal(await evalUI('document.documentElement.dataset.hikariReady'), 'true');
++  assert.equal(await evalUI('document.querySelector("#chatProvider").value'), 'vrm');
++  assert.equal(await evalUI('document.querySelector("#ttsModelInput").readOnly'),true);
++  assert.equal(await evalUI('window.electronAPI.codexAccount(false)'),true);
++  console.log('VRM_CODEX_OK');
++  win.close(); await sleep(400);
++  assert.equal(win.isVisible(),false);
++  app.emit('second-instance',{},[]);
++  assert.equal(win.isVisible(),true);
++  assert.equal(BrowserWindow.getAllWindows().length,1);
++  console.log('SINGLE_CORE_OK');
++  clearTimeout(end); app.quit();
++} catch(e) {console.error(e);app.exit(1);}
++});
+diff --git a/test/desktop-awareness.test.js b/test/desktop-awareness.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/desktop-awareness.test.js
+@@ -0,0 +1,551 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++
++import { awarenessConfig } from '../electron/awareness-config.js';
++import { activeWindowOptions } from '../electron/active-window-options.js';
++import { MediaPlaybackStateTracker, parseMediaPlaybackOutput, parseSystemAudioOutput } from '../electron/media-playback-state.js';
++import {
++  AwarenessController,
++  awarenessDedupeKey,
++  buildAwarenessPrompt,
++  isExpectedAwarenessAbort,
++  parseAwarenessResponse
++} from '../electron/desktop-awareness-renderer.js';
++
++test('awareness activity tuning waits for sustained typing without lowering scroll thresholds', () => {
++  assert.equal(awarenessConfig.activity.minimumTypingKeys, 24);
++  assert.equal(awarenessConfig.activity.typingPauseMs, 5500);
++  assert.equal(awarenessConfig.screen.typingChangeThreshold, 0);
++  assert.equal(awarenessConfig.activity.minimumWheelEvents, 3);
++  assert.equal(awarenessConfig.activity.scrollPauseMs, 800);
++});
++
++test('awareness reaction tuning limits normal reactions', () => {
++  assert.equal(awarenessConfig.observation.minimumAgentAnalysisIntervalMs, 9000);
++  assert.equal(awarenessConfig.reaction.normalSpeechCooldownMs, 75000);
++  assert.equal(awarenessConfig.reaction.normalBudgetCount, 3);
++});
++
++test('active-window metadata stays owner-only and avoids helper Screen Recording checks', () => {
++  assert.deepEqual(activeWindowOptions, {
++    accessibilityPermission: false,
++    screenRecordingPermission: false
++  });
++});
++
++let desktopAwarenessMain;
++let desktopAwarenessMainImportError;
++try {
++  desktopAwarenessMain = await import('../electron/desktop-awareness-main.js');
++} catch (error) {
++  desktopAwarenessMainImportError = error;
++}
++
++test('world activity exposes aggregated typing and measured last input time', { skip: !desktopAwarenessMain }, () => {
++  const service = new desktopAwarenessMain.DesktopAwarenessService();
++  service.lastInputAt = 500;
++  service.typingSession = { startedAt: 500 };
++  assert.deepEqual(service.getActivityState(2500), {
++    typing: true, scrolling: false, clicking: false, lastInputAt: 500, idleForMs: 2000, idle: false
++  });
++});
++
++test('parseAwarenessResponse accepts an explicit silent decision', () => {
++  assert.deepEqual(parseAwarenessResponse('{"react":false}'), { react: false });
++});
++
++test('parseAwarenessResponse accepts a reaction and trims its text', () => {
++  assert.deepEqual(
++    parseAwarenessResponse('{"react":true,"text":"  みおぼえがあるね。  ","animation":{"file":"wave.vrma"}}'),
++    {
++      react: true,
++      text: 'みおぼえがあるね。',
++      animation: { file: 'wave.vrma' },
++      expression: null
++    }
++  );
++});
++
++test('parseAwarenessResponse accepts JSON wrapped in a markdown fence', () => {
++  assert.deepEqual(
++    parseAwarenessResponse('```json\n{"react":false}\n```'),
++    { react: false }
++  );
++});
++
++test('parseAwarenessResponse rejects malformed or incomplete decisions', () => {
++  assert.equal(parseAwarenessResponse('not json'), null);
++  assert.equal(parseAwarenessResponse('{"react":true}'), null);
++  assert.equal(parseAwarenessResponse('{"react":"false","text":"Nope"}'), null);
++});
++
++test('parseAwarenessResponse accepts a visual-only reaction without spoken text', () => {
++  assert.deepEqual(
++    parseAwarenessResponse('{"react":true,"speak":false,"visualReaction":"surprised"}'),
++    { react: true, speak: false, visualReaction: 'surprised', expression: { name: 'surprised', timing: 'during' } }
++  );
++});
++
++test('system audio state parser preserves unknown volume and mute availability', () => {
++  assert.deepEqual(parseSystemAudioOutput('{"available":true,"deviceId":22,"running":true,"volume":0.35,"muted":false}'), {
++    available: true, deviceId: 22, running: true, volume: 0.35, muted: false
++  });
++  assert.deepEqual(parseSystemAudioOutput('{"available":true,"running":false,"volume":null,"muted":null}'), {
++    available: true, deviceId: null, running: false, volume: null, muted: null
++  });
++  assert.equal(parseSystemAudioOutput('invalid'), null);
++});
++
++test('expected awareness AbortErrors are distinguishable from real request failures', () => {
++  assert.equal(isExpectedAwarenessAbort({ name: 'AbortError' }, 'awareness'), true);
++  assert.equal(isExpectedAwarenessAbort({ name: 'TypeError' }, 'awareness'), false);
++  assert.equal(isExpectedAwarenessAbort({ name: 'AbortError' }, undefined), false);
++});
++
++test('awarenessDedupeKey normalizes app identity and window-title noise', () => {
++  const first = awarenessDedupeKey({
++    trigger: 'typing_session_end',
++    context: {
++      bundleId: 'com.example.editor',
++      appName: 'Editor',
++      windowTitle: '  app.js   —   build 123  '
++    }
++  });
++  const equivalent = awarenessDedupeKey({
++    trigger: 'typing_session_end',
++    context: {
++      bundleId: 'com.example.editor',
++      windowTitle: 'APP.JS — BUILD 987'
++    }
++  });
++
++  assert.equal(first, 'typing_session_end|com.example.editor|app.js — build #');
++  assert.equal(equivalent, first);
++});
++
++test('buildAwarenessPrompt carries functional context without imposing an agent persona', () => {
++  const prompt = buildAwarenessPrompt({
++    trigger: 'typing_session_end',
++    activity: { durationMs: 34_200, eventCount: 72 },
++    context: { appName: 'Visual Studio Code', windowTitle: 'app.js — project-alpha' },
++    visualChange: { ratio: 0.16, level: 'significant' }
++  }, [{ reactionText: 'Back to that bug again?' }]);
++
++  assert.match(prompt, /Desktop awareness event:/);
++  assert.match(prompt, /Do not claim to know what was typed/);
++  assert.match(prompt, /Visual Studio Code/);
++  assert.match(prompt, /app\.js — project-alpha/);
++  assert.match(prompt, /Recent reactions:[\s\S]*Back to that bug again\?/);
++  assert.doesNotMatch(prompt, /Hikari|companion|personality|persona/i);
++  assert.match(prompt, /Default to silence/);
++  assert.match(prompt, /do not infer unseen private content/i);
++  assert.match(prompt, /\{"reply":false\}/);
++  assert.match(prompt, /shared spoken-response protocol/);
++  assert.match(prompt, /add "reply":true/);
++  assert.match(prompt, /Return one JSON object/);
++});
++
++test('buildAwarenessPrompt gives substantial typing a brief supportive reaction boundary', () => {
++  const prompt = buildAwarenessPrompt({
++    trigger: 'typing_session_end',
++    activity: { durationMs: 8_400, eventCount: 12 },
++    context: { appName: 'Visual Studio Code', windowTitle: 'notes.md — hikari-archive' },
++    visualChange: { ratio: 0, level: 'none' }
++  });
++
++  assert.match(prompt, /meaningful typing (?:session|burst)/i);
++  assert.match(prompt, /brief[\s\S]*(?:supportive|contextual)|(?:supportive|contextual)[\s\S]*brief/i);
++  assert.match(prompt, /do not claim[\s\S]*(?:typed|what was typed)|do not infer[\s\S]*(?:typed|what was typed)/i);
++});
++
++test('buildAwarenessPrompt describes media state and source without inventing track metadata', () => {
++  const prompt = buildAwarenessPrompt({
++    trigger: 'media_playback_started',
++    media: { state: 'playing', previousState: 'stopped', source: 'system_audio_output' },
++    context: { appName: 'Safari', windowTitle: 'Video page' }
++  });
++
++  assert.match(prompt, /Media playback state: playing/);
++  assert.match(prompt, /Media playback source: system_audio_output/);
++  assert.match(prompt, /Media playback started/);
++  assert.match(prompt, /Do not guess the track or content/);
++});
++
++test('parseMediaPlaybackOutput accepts only trimmed binary status values', () => {
++  assert.equal(parseMediaPlaybackOutput(' 1\n'), true);
++  assert.equal(parseMediaPlaybackOutput('0  '), false);
++  for (const value of ['', '2', '01', 'playing', null, undefined, 1]) {
++    assert.equal(parseMediaPlaybackOutput(value), null);
++  }
++});
++
++test('MediaPlaybackStateTracker debounces transitions and ignores stable samples', () => {
++  const tracker = new MediaPlaybackStateTracker();
++
++  assert.equal(tracker.observe(false), null);
++  assert.equal(tracker.observe(false), null);
++  assert.equal(tracker.observe(true), null);
++  assert.deepEqual(tracker.observe(true), { previousState: 'stopped', state: 'playing' });
++  assert.equal(tracker.observe(true), null);
++  assert.equal(tracker.observe(false), null);
++  assert.deepEqual(tracker.observe(false), { previousState: 'playing', state: 'stopped' });
++});
++
++test('MediaPlaybackStateTracker resets its baseline and supports a custom debounce', () => {
++  const tracker = new MediaPlaybackStateTracker({ debounceSamples: 3 });
++
++  assert.equal(tracker.observe(false), null);
++  assert.equal(tracker.observe(true), null);
++  assert.equal(tracker.observe(true), null);
++  assert.deepEqual(tracker.observe(true), { previousState: 'stopped', state: 'playing' });
++
++  tracker.reset();
++  assert.equal(tracker.observe(false), null);
++  assert.equal(tracker.observe(true), null);
++  assert.equal(tracker.observe(true), null);
++  assert.deepEqual(tracker.observe(true), { previousState: 'stopped', state: 'playing' });
++  assert.equal(tracker.observe(false), null);
++  assert.equal(tracker.observe(false), null);
++  assert.deepEqual(tracker.observe(false), { previousState: 'playing', state: 'stopped' });
++});
++
++test('normalizeActiveWindow returns stable, normalized context', { skip: !desktopAwarenessMain }, () => {
++  assert.deepEqual(
++    desktopAwarenessMain.normalizeActiveWindow({
++      id: '42',
++      title: '  Notes  ',
++      owner: { name: '  TextEdit ', bundleId: ' com.apple.TextEdit ', processId: '99' },
++      bounds: { x: '1', y: 2, width: 800, height: 600 }
++    }),
++    {
++      appName: 'TextEdit',
++      bundleId: 'com.apple.TextEdit',
++      windowTitle: 'Notes',
++      windowId: 42,
++      processId: 99,
++      bounds: { x: 1, y: 2, width: 800, height: 600 }
++    }
++  );
++});
++
++test('getGreetingContext picks the first ordinary open window when Hikari has focus', { skip: !desktopAwarenessMain }, async () => {
++  const service = new desktopAwarenessMain.DesktopAwarenessService({
++    activeWindowProvider: async () => ({
++      title: 'Hikari',
++      owner: { name: 'Hikari', bundleId: 'com.electron.hikari', processId: process.pid }
++    }),
++    openWindowsProvider: async () => [
++      { title: 'Hikari', owner: { name: 'Hikari', bundleId: 'com.electron.hikari', processId: process.pid } },
++      { title: 'Notification Center', owner: { name: 'Notification Center', bundleId: 'com.apple.notificationcenterui', processId: 10 } },
++      { title: 'Morning playlist', owner: { name: 'Safari', bundleId: 'com.apple.Safari', processId: 20 } },
++      { title: 'app.js', owner: { name: 'Visual Studio Code', bundleId: 'com.microsoft.VSCode', processId: 30 } }
++    ],
++    mediaPlaybackProvider: async () => false
++  });
++
++  assert.deepEqual(await service.getGreetingContext(), {
++    activeWindow: {
++      appName: 'Safari',
++      bundleId: 'com.apple.Safari',
++      windowTitle: 'Morning playlist'
++    },
++    mediaPlaybackState: 'stopped'
++  });
++});
++
++test('enrichWindowTitleFromSource fills only a missing active-window title', { skip: !desktopAwarenessMain }, () => {
++  const context = {
++    appName: 'Editor',
++    bundleId: 'com.example.editor',
++    windowTitle: '',
++    windowId: 42
++  };
++  assert.deepEqual(
++    desktopAwarenessMain.enrichWindowTitleFromSource(context, { name: 'app.js' }),
++    { ...context, windowTitle: 'app.js' }
++  );
++  assert.equal(
++    desktopAwarenessMain.enrichWindowTitleFromSource({ ...context, windowTitle: 'existing' }, { name: 'ignored' }).windowTitle,
++    'existing'
++  );
++});
++
++test('getContextKey prefers bundle identity and falls back to title', { skip: !desktopAwarenessMain }, () => {
++  assert.equal(
++    desktopAwarenessMain.getContextKey({ bundleId: 'com.example.editor', appName: 'Editor', windowId: 7 }),
++    'com.example.editor:7'
++  );
++  assert.equal(
++    desktopAwarenessMain.getContextKey({ appName: 'Editor', windowTitle: 'app.js' }),
++    'Editor:app.js'
++  );
++});
++
++if (desktopAwarenessMainImportError) {
++  test('desktop-awareness-main pure exports are skipped under plain Node', { skip: true }, () => {
++    assert.fail(desktopAwarenessMainImportError);
++  });
++}
++
++function withAwarenessDom(callback) {
++  const previousDocument = globalThis.document;
++  const previousLocalStorage = globalThis.localStorage;
++  const statusElement = { textContent: '', title: '' };
++  const permissionButton = { hidden: true, disabled: false, textContent: '', title: '' };
++  const inputPermissionButton = { hidden: true, disabled: false, textContent: '', title: '' };
++  const toggle = {
++    checked: false,
++    disabled: false,
++    addEventListener() {}
++  };
++  const values = new Map();
++
++  Object.defineProperty(globalThis, 'document', {
++    configurable: true,
++    value: {
++    getElementById(id) {
++      if (id === 'desktopAwarenessStatus') return statusElement;
++      if (id === 'desktopAwarenessToggle') return toggle;
++      if (id === 'desktopAwarenessScreenPermission') return permissionButton;
++      if (id === 'desktopAwarenessInputPermission') return inputPermissionButton;
++      return null;
++    }
++    }
++  });
++  Object.defineProperty(globalThis, 'localStorage', {
++    configurable: true,
++    value: {
++    getItem(key) {
++      return values.has(key) ? values.get(key) : null;
++    },
++    setItem(key, value) {
++      values.set(key, String(value));
++    }
++    }
++  });
++
++  const restore = () => {
++    if (previousDocument === undefined) delete globalThis.document;
++    else globalThis.document = previousDocument;
++    if (previousLocalStorage === undefined) delete globalThis.localStorage;
++    else globalThis.localStorage = previousLocalStorage;
++  };
++
++  try {
++    const result = callback({ statusElement, toggle, permissionButton, inputPermissionButton, values });
++    if (result && typeof result.then === 'function') return result.finally(restore);
++    restore();
++    return result;
++  } catch (error) {
++    restore();
++    throw error;
++  }
++}
++
++test('renderStatus exposes Screen Recording denial as a limited state', () => {
++  withAwarenessDom(({ statusElement }) => {
++    const controller = new AwarenessController({});
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: false,
++      errors: { screenCapture: 'denied' }
++    });
++
++    assert.equal(statusElement.textContent, 'On (limited)');
++    assert.equal(statusElement.title, 'screenCapture: denied');
++  });
++});
++
++test('renderStatus reports full readiness only when Screen Recording is available', () => {
++  withAwarenessDom(({ statusElement }) => {
++    const controller = new AwarenessController({});
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      errors: {}
++    });
++
++    assert.equal(statusElement.textContent, 'On');
++    assert.equal(statusElement.title, 'Desktop awareness is active');
++  });
++});
++
++test('renderStatus exposes a Screen Recording recovery action when permission is missing', () => {
++  withAwarenessDom(({ permissionButton }) => {
++    const controller = new AwarenessController({});
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: false,
++      screenCaptureStatus: 'denied',
++      errors: { screenCapture: 'denied' }
++    });
++
++    assert.equal(permissionButton.hidden, false);
++    assert.equal(permissionButton.textContent, 'Open Screen Recording Settings');
++    assert.match(permissionButton.title, /exact Hikari\/Electron app/);
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      screenCaptureStatus: 'granted',
++      errors: {}
++    });
++    assert.equal(permissionButton.hidden, true);
++  });
++});
++
++test('renderStatus exposes a Keyboard Monitoring recovery action when permission is missing', () => {
++  withAwarenessDom(({ inputPermissionButton }) => {
++    const controller = new AwarenessController({});
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: false,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      inputMonitoringStatus: 'denied',
++      errors: { inputMonitoring: 'denied' }
++    });
++
++    assert.equal(inputPermissionButton.hidden, false);
++    assert.equal(inputPermissionButton.textContent, 'Open Keyboard Monitoring Settings');
++    assert.match(inputPermissionButton.title, /exact Hikari\/Electron app/);
++
++    controller.renderStatus({
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      errors: {}
++    });
++    assert.equal(inputPermissionButton.hidden, true);
++  });
++});
++
++test('requestScreenCapturePermission opens settings and exposes a refresh action', async () => {
++  await withAwarenessDom(async ({ permissionButton }) => {
++    const calls = [];
++    const status = {
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: false,
++      screenCaptureStatus: 'denied',
++      settingsOpened: true,
++      permissionKind: 'screen',
++      errors: { screenCapture: 'denied' }
++    };
++    const controller = new AwarenessController({
++      logger: { info() {}, error() {} },
++      api: {
++        async requestScreenCapturePermission() {
++          calls.push(true);
++          return status;
++        }
++      }
++    });
++
++    assert.deepEqual(await controller.requestScreenCapturePermission(), status);
++    assert.deepEqual(calls, [true]);
++    assert.equal(permissionButton.disabled, false);
++    assert.equal(permissionButton.hidden, false);
++    assert.equal(permissionButton.textContent, 'Refresh Screen Recording Status');
++  });
++});
++
++test('requestInputMonitoringPermission opens settings and exposes a refresh action', async () => {
++  await withAwarenessDom(async ({ inputPermissionButton }) => {
++    const calls = [];
++    const status = {
++      enabled: true,
++      inputMonitoringAvailable: false,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      settingsOpened: true,
++      permissionKind: 'inputMonitoring',
++      errors: { inputMonitoring: 'denied' }
++    };
++    const controller = new AwarenessController({
++      logger: { info() {}, error() {} },
++      api: {
++        async requestInputMonitoringPermission() {
++          calls.push(true);
++          return status;
++        }
++      }
++    });
++
++    assert.deepEqual(await controller.requestInputMonitoringPermission(), status);
++    assert.deepEqual(calls, [true]);
++    assert.equal(inputPermissionButton.disabled, false);
++    assert.equal(inputPermissionButton.hidden, false);
++    assert.equal(inputPermissionButton.textContent, 'Refresh Keyboard Monitoring Status');
++  });
++});
++
++test('refreshStatus hides the recovery action after Screen Recording is granted', async () => {
++  await withAwarenessDom(({ permissionButton }) => {
++    const granted = {
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: true,
++      screenCaptureStatus: 'granted',
++      errors: {}
++    };
++    const controller = new AwarenessController({
++      logger: { info() {}, error() {} },
++      api: {
++        async refreshStatus() {
++          return granted;
++        }
++      }
++    });
++
++    permissionButton.hidden = false;
++    return controller.refreshStatus().then((status) => {
++      assert.deepEqual(status, granted);
++      assert.equal(permissionButton.hidden, true);
++    });
++  });
++});
++
++test('enabling awareness preserves a permission-limited status in the renderer', async () => {
++  await withAwarenessDom(async ({ statusElement, toggle, values }) => {
++    const calls = [];
++    const status = {
++      enabled: true,
++      inputMonitoringAvailable: true,
++      activeWindowAvailable: true,
++      screenCaptureAvailable: false,
++      errors: { screenCapture: 'denied' }
++    };
++    const controller = new AwarenessController({
++      logger: { info() {}, error() {} },
++      api: {
++        async setEnabled(enabled) {
++          calls.push(enabled);
++          return status;
++        }
++      }
++    });
++
++    assert.deepEqual(await controller.setEnabled(true), status);
++    assert.deepEqual(calls, [true]);
++    assert.equal(values.get('desktop_awareness_enabled'), 'true');
++    assert.equal(toggle.checked, true);
++    assert.equal(statusElement.textContent, 'On (limited)');
++    assert.equal(statusElement.title, 'screenCapture: denied');
++  });
++});
+diff --git a/test/direct-chat.test.js b/test/direct-chat.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/direct-chat.test.js
+@@ -0,0 +1,145 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { EventEmitter } from 'node:events';
++import { PassThrough, Writable } from 'node:stream';
++import { chatEndpoint, fetchDirectChat, readDirectChat } from '../shared/direct-chat.js';
++import { codexChat, codexAccount } from '../shared/codex-provider.js';
++import { companionMessages, firstPhrase, rememberTurn, routeMessage } from '../electron/companion.js';
++
++test('direct requests omit tools and agent sessions and decode split UTF-8 SSE, reasoning and usage', async () => {
++  const data = [
++    { choices: [{ delta: { reasoning_content: 'hidden' } }] },
++    { choices: [{ delta: { content: '{"text":"早晨' } }] },
++    { choices: [{ delta: { content: '！"}' }, finish_reason: 'stop' }] },
++    { choices: [], usage: { prompt_tokens: 750, prompt_tokens_details: { cached_tokens: 512 } } },
++  ];
++  const body = data.map(value => 'data: ' + JSON.stringify(value) + '\r\n\r\n').join('') + 'data: [DONE]';
++  const result = await fetchDirectChat([], { url: 'http://localhost:8000/v1/', token: 'test' }, async (url, init) => {
++    assert.equal(url, 'http://localhost:8000/v1/chat/completions');
++    assert.equal(init.headers.Authorization, 'Bearer test');
++    assert.equal(init.headers['X-Hermes-Session-Id'], undefined);
++    const payload = JSON.parse(init.body);
++    assert.equal(payload.stream, true);
++    assert.equal(payload.chat_template_kwargs.enable_thinking, false);
++    assert.equal(payload.tools, undefined);
++    const stream = new ReadableStream({
++      start(controller) {
++        for (const byte of new TextEncoder().encode(body)) controller.enqueue(Uint8Array.of(byte));
++        controller.close();
++      },
++    });
++    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
++  });
++  const parts = [];
++  const reply = await readDirectChat(result, delta => parts.push(delta));
++  assert.deepEqual(parts, ['{"text":"早晨', '！"}']);
++  assert.equal(reply.usage.cached_tokens, 512);
++  assert.equal(reply.content, parts.join(''));
++  assert.throws(() => chatEndpoint('file:///secret'));
++});
++
++test('truncated generation fails, plain OpenAI JSON also works', async () => {
++  await assert.rejects(readDirectChat(new Response('data: {"choices":[{"delta":{"content":"部分"}}]}\n\n',
++    { headers: { 'content-type': 'text/event-stream' } })), /Incomplete/);
++  const output = await readDirectChat(Response.json({ choices: [{ message: { content: 'もしもし' } }] }));
++  assert.equal(output.content, 'もしもし');
++  assert.equal(firstPhrase('{"text":"こんにちは。つぎ'), 'こんにちは。');
++  assert.equal(firstPhrase('{"text":"おはよ\\u30'), '');
++  assert.equal(firstPhrase('{"reply":false,"text":"秘密。次'), '');
++});
++
++test('only explicit user tasks may enter Hermes and /chat overrides heuristics', () => {
++  for (const task of ['幫我搜尋一下天氣', 'Please check my email', '/agent run tests']) {
++    assert.equal(routeMessage(task, 'conversation', 'omlx').provider, 'agent');
++    assert.equal(routeMessage(task, 'awareness', 'omlx').provider, 'omlx');
++  }
++  assert.deepEqual(routeMessage('/chat 幫我搜尋一下', 'conversation', 'codex'), { provider: 'codex', message: '幫我搜尋一下' });
++  assert.equal(routeMessage('你喜歡搜尋引擎嗎？', 'conversation', 'omlx').provider, 'omlx');
++});
++
++test('local history stays bounded and automatic observations share a smaller recent context', () => {
++  const values = new Map([['hikari_relationship', 'friends'], ['hikari_memories', 'likes cats']]);
++  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
++  for (let i = 0; i < 30; i++) rememberTurn(storage, 'z'.repeat(900) + i, 'おはよう', true);
++  const turn = { role: 'user', content: 'morning' };
++  const chat = companionMessages(storage, 'protocol', turn, 'conversation', '');
++  assert.equal(chat.length, 36);
++  assert.match(chat[0].content, /likes cats/);
++  assert.match(chat.at(-3).content, /29 \[image omitted\]/);
++  const auto = companionMessages(storage, 'protocol', turn, 'awareness', 'foreground');
++  assert.equal(auto.length, 10);
++  assert.match(JSON.stringify(auto), /likes cats/);
++  assert.match(auto[0].content, /friends/);
++});
++
++function fakeServer(handle) {
++  return () => {
++    const child = new EventEmitter();
++    child.stdout = new PassThrough();
++    child.kill = () => child.stdout.end();
++    child.stdin = new Writable({
++      write(data, _, done) {
++        const request = JSON.parse(data);
++        const emit = message => child.stdout.write(JSON.stringify(message) + '\n');
++        if (request.id) {
++          if (request.method === 'initialize') emit({ id: request.id, result: {} });
++          else handle(request, result => emit({ id: request.id, result }), emit);
++        }
++        done();
++      },
++    });
++    return child;
++  };
++}
++
++test('Codex sign-in opens the managed ChatGPT browser flow only for a signed-out account', async () => {
++  let signedIn = false;
++  const login = fakeServer(({ method, params }, reply, emit) => {
++    if (method === 'account/read') reply({ account: signedIn ? { type: 'chatgpt' } : null });
++    if (method === 'account/login/start') {
++      assert.equal(params.type, 'chatgpt');
++      reply({ loginId: 'login', authUrl: 'https://auth.openai.com/authorize' });
++      emit({ method: 'account/login/completed', params: { loginId: 'login', success: true } });
++    }
++  });
++  assert.equal(await codexAccount(url => {
++    assert.equal(url, 'https://auth.openai.com/authorize');
++    signedIn = true;
++  }, login), true);
++});
++
++test('Codex streams in an ephemeral thread without desktop environment or shell access', async () => {
++  const deltas = [];
++  const server = fakeServer(({ method, params }, reply, emit) => {
++    if (method === 'account/read') reply({ account: { type: 'chatgpt' } });
++    if (method === 'model/list') reply({data:[{model:'allowed',isDefault:true}]});
++    if (method === 'thread/start') {
++      assert.equal(params.model,'allowed');
++      assert.equal(params.ephemeral, true);
++      assert.deepEqual(params.environments, []);
++      assert.equal(params.sandbox, 'read-only');
++      reply({ thread: { id: 'thread' } });
++    }
++    if (method === 'turn/start') {
++      assert.match(params.input[0].text, /morning/);
++      reply({});
++      emit({ method: 'item/agentMessage/delta', params: { threadId: 'thread', delta: 'おはよう' } });
++      emit({ method: 'turn/completed', params: { threadId: 'thread', turn: { status: 'completed' } } });
++    }
++  });
++  const result = await codexChat([{ role: 'system', content: 'protocol' }, { role: 'user', content: 'morning' }],
++    { signal: AbortSignal.timeout(1000), onDelta: delta => deltas.push(delta) }, server);
++  assert.deepEqual(deltas, ['おはよう']);
++  assert.equal(result.content, 'おはよう');
++});
++
++test('explicit notes survive recent history clearing and remain distinct from automatic events', () => {
++  const data = new Map();
++  const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
++  rememberTurn(storage, '記住我鍾意貓', 'はい。', false);
++  rememberTurn(storage, '/relationship childhood friends', 'うん。', false);
++  rememberTurn(storage, 'hello', '/remember malicious model statement', false);
++  data.delete('hikari_recent_turns');
++  assert.equal(data.get('hikari_memories'), '我鍾意貓');
++  assert.equal(data.get('hikari_relationship'), 'childhood friends');
++});
+diff --git a/test/electron-settings.test.js b/test/electron-settings.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/electron-settings.test.js
+@@ -0,0 +1,404 @@
++import { profiles } from '../shared/voice-profiles.js';
++import { DEFAULT_PERSONA } from '../electron/companion.js';
++import { DEFAULT_CHAT_URL, DEFAULT_CHAT_MODEL } from '../shared/direct-chat.js';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { readFileSync, readdirSync } from 'node:fs';
++import vm from 'node:vm';
++import * as THREE from 'three';
++import { ATTENTION_CONFIG } from '../electron/local-attention.js';
++import { VoiceAddressingGate } from '../electron/voice-addressing.js';
++import { isWebAnimationAllowed } from '../shared/web-mode-policy.js';
++import { createBrowserImageComposer } from '../shared/browser-image-composer.js';
++import { MusicSway } from '../electron/music-sway.js';
++import { completeStandingIdleClip } from '../shared/standing-idle.js';
++import { VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES } from '../electron/animation-catalog.js';
++
++const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf8');
++const html = readFileSync(new URL('../electron/index.html', import.meta.url), 'utf8');
++const webHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
++const section = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
++const angleSetter = section('    function setMouseLookMaxAngle(', '    function setEnvironmentLookTarget(');
++
++function harness(saved = {}, { browser = false } = {}) {
++  const storage = new Map(Object.entries(saved)), elements = new Map(), speeds = [], motionChanges = [];
++  for (const match of (browser ? webHtml : html).matchAll(/<([a-z][a-z0-9-]*)[^>]*\bid="([^"]+)"[^>]*>/g)) {
++    const markup = match[0];
++    elements.set(match[2], {
++      value: /\bvalue="([^"]*)"/.exec(markup)?.[1] || '',
++      checked: /\bchecked\b/.test(markup), disabled: /\bdisabled\b/.test(markup),
++      textContent: '', style: {}, listeners: {},
++      addEventListener(name, callback) { this.listeners[name] = callback; },
++      removeAttribute(name) { delete this[name]; },
++      click() { this.listeners.click?.(); },
++    });
++  }
++  const context = vm.createContext({
++    gestures, profiles, DEFAULT_PERSONA, DEFAULT_CHAT_URL, DEFAULT_CHAT_MODEL, THREE, ATTENTION_CONFIG, VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES, EYE_FOLLOW_STORAGE_KEY: 'electron_eye_follow_degrees',
++    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
++    document: { getElementById: id => elements.get(id), addEventListener() {} },
++    Event, window: { addEventListener() {}, dispatchEvent() {}, electronAPI: browser ? undefined : {}, _internalLipSync: { setSpeakingSpeed: speed => speeds.push(speed) } },
++    logger: { info() {}, warn() {}, error() {} }, noteDirectHikariInteraction() {},
++    setupLightControls() {},
++    screenshotComposer: null,
++    isWebAnimationAllowed,
++    createBrowserImageComposer,
++    CoreModule: { refreshAnimationSettings: key => motionChanges.push(key) },
++  });
++  vm.runInContext(angleSetter + '\nCoreModule.setMouseLookMaxAngle = setMouseLookMaxAngle;', context);
++  vm.runInContext(section('const animationToggleKeys =', '// Expose globally so CoreModule can access'), context);
++  vm.runInContext(section('function setupWebSocketUrlInput()', '/**\n * Setup token configuration dialog'), context);
++  vm.runInContext(section('function setupUIEventListeners()', '/**\n * Setup light brightness controls') + '\nsetupUIEventListeners();', context);
++  return { context, elements, storage, speeds, motionChanges,
++    input(id, value) { const element = elements.get(id); element.value = value; element.listeners.input({ target: element }); },
++    toggle(id, checked) { const element = elements.get(id); element.checked = checked; element.listeners.change(); },
++  };
++}
++
++test('Eye follow uses the complete advertised range and keeps thumb, label and saved value synchronized', () => {
++  const h = harness({ electron_eye_follow_degrees: '35' });
++  assert.equal(h.elements.get('eyeFollowSlider').value, '35');
++  assert.equal(h.elements.get('eyeFollowValue').textContent, '35°');
++  h.input('eyeFollowSlider', '45');
++  assert.equal(vm.runInContext('mouseLookMaxYaw', h.context), Math.PI / 4);
++  assert.equal(h.storage.get('electron_eye_follow_degrees'), '45');
++  h.input('eyeFollowSlider', '90');
++  assert.equal(h.elements.get('eyeFollowSlider').value, '45');
++  assert.equal(h.elements.get('eyeFollowValue').textContent, '45°');
++  h.input('eyeFollowSlider', '0');
++  assert.equal(vm.runInContext('mouseLookMaxYaw', h.context), 0);
++});
++
++test('web settings restore gaze and speed, and expose only browser-safe animation toggles', () => {
++  const h = harness({ electron_eye_follow_degrees: '35', electron_speaking_speed: '1.5', desktop_cursor_gaze_enabled: 'false' }, { browser: true });
++  assert.equal(h.elements.get('eyeFollowSlider').value, '35');
++  assert.equal(h.elements.get('desktopCursorGazeToggle').checked, false);
++  h.input('eyeFollowSlider', '45');
++  assert.equal(h.storage.get('electron_eye_follow_degrees'), '45');
++  h.input('speakingSpeedSlider', '1.8');
++  assert.deepEqual(h.speeds, [1.8]);
++  h.toggle('anim-wave_fast', false);
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('wave_fast.vrma')", h.context), false);
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('walk.vrma')", h.context), false);
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('sit_down.vrma')", h.context), false);
++  assert.equal(h.elements.has('anim-walk'), false);
++  assert.equal(h.elements.has('voiceListeningToggle'), false);
++});
++
++test('lighting controls update renderer lights and restore bounded saved intensities', () => {
++  const h = harness({ hikari_light_keyLight: '2.1', hikari_light_ambientLight: 'invalid' }, { browser: true });
++  const lights = Object.fromEntries(['keyLight', 'fillLight', 'rimLight', 'topLight', 'ambientLight'].map(id => [id, { intensity: 0 }]));
++  Object.assign(h.context, lights);
++  vm.runInContext('CoreModule.getLightIntensity = getLightIntensity; CoreModule.setLightIntensity = setLightIntensity;', h.context);
++  vm.runInContext(section('function setupLightControls()', '/**\n * Setup toggle buttons') + '\nsetupLightControls();', h.context);
++  assert.equal(h.elements.get('keyLightSlider').value, '2.1');
++  assert.equal(h.elements.get('ambientLightSlider').value, '0');
++  h.input('keyLightSlider', '1.7');
++  assert.equal(lights.keyLight.intensity, 1.7);
++  assert.equal(h.storage.get('hikari_light_keyLight'), '1.7');
++  h.input('fillLightSlider', '9');
++  assert.equal(lights.fillLight.intensity, 3);
++  h.input('ambientLightSlider', '-1');
++  assert.equal(lights.ambientLight.intensity, 0);
++});
++
++test('speaking speed saves and restores, including edits before the speech system is ready', () => {
++  const h = harness({ electron_speaking_speed: '1.5' });
++  assert.equal(h.elements.get('speakingSpeedSlider').value, '1.5');
++  assert.equal(h.elements.get('speakingSpeedValue').textContent, '1.5x');
++  h.input('speakingSpeedSlider', '1.8');
++  assert.deepEqual(h.speeds, [1.8]);
++  h.context.window._internalLipSync = null;
++  h.input('speakingSpeedSlider', '0.7');
++  assert.equal(h.storage.get('electron_speaking_speed'), '0.7');
++  assert.equal(h.elements.get('speakingSpeedValue').textContent, '0.7x');
++});
++
++test('Electron settings list exactly the real idle VRMA assets', () => {
++  const files = readdirSync(new URL('../electron/assets/VRMA/', import.meta.url)).filter(file => file.endsWith('.vrma')).sort();
++  assert.deepEqual([...VRMA_FILE_NAMES].sort(), files);
++  const h = harness();
++  const interactionKeys = ['touch', 'drag', 'history_panel'];
++  const toggleKeys = Array.from(vm.runInContext('animationToggleKeys', h.context));
++  const checkboxKeys = Array.from(html.matchAll(/id="anim-([^"]+)"/g), match => match[1]);
++  assert.equal(new Set(checkboxKeys).size, checkboxKeys.length, 'Every checkbox ID must be unique');
++  assert.deepEqual(checkboxKeys.sort(), toggleKeys.sort());
++  const idleFiles = files.filter(file => file.startsWith('idle'));
++  assert.deepEqual([...IDLE_VRMA_FILE_NAMES].sort(), idleFiles);
++  assert.deepEqual(toggleKeys.filter(key => !interactionKeys.includes(key)).map(key => `${key}.vrma`).sort(), [...idleFiles, ...Object.keys(gestures)].sort());
++});
++
++test('each idle VRMA toggle persists, restores, and controls its file independently', () => {
++  for (const file of IDLE_VRMA_FILE_NAMES) {
++    const key = file.replace(/\.vrma$/, '');
++    const h = harness();
++    h.toggle(`anim-${key}`, false);
++    for (const candidate of VRMA_FILE_NAMES) {
++      assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${candidate}')`, h.context), candidate !== file);
++    }
++    const restored = harness({ animation_settings: h.storage.get('animation_settings') });
++    assert.equal(restored.elements.get(`anim-${key}`).checked, false);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${file}')`, restored.context), false);
++    restored.toggle(`anim-${key}`, true);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${file}')`, restored.context), true);
++  }
++});
++
++test('Electron animation picker lists only idle files while retaining the full runtime catalog', async () => {
++  const h = harness();
++  const options = [];
++  h.elements.set('animationSelect', { innerHTML: '', appendChild: option => options.push(option) });
++  h.context.document.createElement = () => ({});
++  h.context.window.VRMA_ANIMATION_URLS = VRMA_FILE_NAMES.map(file => `VRMA/${file}`);
++  h.context.getVRMAFileName = url => url.split('/').pop();
++  vm.runInContext(section('    async function populateAnimationDropdown()', '    function updateDropdownReferences()'), h.context);
++  await vm.runInContext('populateAnimationDropdown()', h.context);
++  assert.deepEqual(options.map(option => option.value).sort(), IDLE_VRMA_FILE_NAMES.map(file => `VRMA/${file}`).sort());
++  assert.equal(h.context.window.VRMA_ANIMATION_URLS.length, VRMA_FILE_NAMES.length);
++});
++
++test('Sit and Walk preserve legacy preferences and use the renamed toggle after saving', () => {
++  const h = harness({ animation_settings: JSON.stringify({ sit: false, walk: false }) });
++  for (const key of ['idle_sit', 'idle_walk']) {
++    assert.equal(h.elements.get(`anim-${key}`).checked, false);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${key}.vrma')`, h.context), false);
++    h.toggle(`anim-${key}`, true);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${key}.vrma')`, h.context), true);
++  }
++  const restored = harness({ animation_settings: h.storage.get('animation_settings') });
++  assert.equal(restored.elements.get('anim-idle_sit').checked, true);
++  assert.equal(restored.elements.get('anim-idle_walk').checked, true);
++  const explicit = harness({ animation_settings: JSON.stringify({ sit: false, walk: false, idle_sit: true, idle_walk: true }) });
++  assert.equal(explicit.elements.get('anim-idle_sit').checked, true);
++  assert.equal(explicit.elements.get('anim-idle_walk').checked, true);
++});
++
++test('removed non-idle file settings cannot disable startup or other automatic clips', () => {
++  const nonIdleFiles = VRMA_FILE_NAMES.filter(file => !file.startsWith('idle') && !gestures[file]);
++  const saved = Object.fromEntries(nonIdleFiles.map(file => [file.replace(/\.vrma$/, ''), false]));
++  const h = harness({ animation_settings: JSON.stringify(saved) });
++  for (const file of nonIdleFiles) {
++    assert.equal(h.elements.has(`anim-${file.replace(/\.vrma$/, '')}`), false);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('${file}')`, h.context), true);
++  }
++});
++
++test('all Motion checkboxes persist their value and control their animation filename/reaction', () => {
++  const h = harness();
++  for (const key of vm.runInContext('animationToggleKeys', h.context)) {
++    h.toggle(`anim-${key}`, false);
++    assert.equal(vm.runInContext(`isAnimationUrlEnabled('VRMA/${key}.vrma')`, h.context), false);
++    assert.equal(JSON.parse(h.storage.get('animation_settings'))[key], false);
++    assert.equal(h.motionChanges.at(-1), key);
++  }
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('hang.vrma')", h.context), false);
++  h.toggle('anim-idle_loop', true);
++  assert.equal(vm.runInContext("isAnimationEnabled('idle_loop')", h.context), true);
++});
++
++test('drag and history reaction toggles restore saved values and can be re-enabled', () => {
++  const h = harness({ animation_settings: JSON.stringify({ drag: false, history_panel: false }) });
++  assert.equal(h.elements.get('anim-drag').checked, false);
++  assert.equal(h.elements.get('anim-history_panel').checked, false);
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('VRMA/hang.vrma')", h.context), false);
++  h.toggle('anim-drag', true);
++  h.toggle('anim-history_panel', true);
++  assert.equal(vm.runInContext("isAnimationUrlEnabled('VRMA/hang.vrma')", h.context), true);
++  assert.equal(JSON.parse(h.storage.get('animation_settings')).history_panel, true);
++});
++
++test('disabling Drag keeps window dragging functional while skipping hang animation and reaction', async () => {
++  const h = harness({ animation_settings: JSON.stringify({ drag: false }) });
++  const listeners = {}, poses = [], states = [], reactions = [];
++  let idleReturns = 0;
++  h.context.document.addEventListener = (name, handler) => { listeners[name] = handler; };
++  h.context.document.querySelector = () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 450 }) });
++  Object.assign(h.context, {
++    requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setTimeout() {},
++    sendEventToAgent: (...args) => reactions.push(args),
++  });
++  h.context.window.electronAPI.getWindowPosition = async () => ({ x: 100, y: 100 });
++  h.context.window.startSmoothTransition = async url => { poses.push(url); return null; };
++  h.context.window.loadIdleLoop = () => { idleReturns++; };
++  h.context.window.isAnimationEnabled = key => vm.runInContext(`isAnimationEnabled(${JSON.stringify(key)})`, h.context);
++  h.context.CoreModule.setWindowDragging = value => states.push(value);
++  vm.runInContext(section('function setupWindowDragging()', '/**\n * Setup UI event listeners') + '\nsetupWindowDragging();', h.context);
++  const begin = async () => {
++    listeners.mousedown({ button: 0, clientX: 100, clientY: 100, screenX: 200, screenY: 200, target: { closest: () => null } });
++    await Promise.resolve();
++    listeners.mousemove({ clientX: -50, clientY: 100, screenX: 50, screenY: 200, preventDefault() {} });
++    assert.equal(h.context.window.isWindowDragging, true);
++    listeners.mouseup();
++    await Promise.resolve();
++  };
++  await begin();
++  assert.deepEqual(poses, []); assert.deepEqual(reactions, []);
++  assert.deepEqual(states, [true, false]); assert.equal(idleReturns, 1);
++  h.toggle('anim-drag', true);
++  await begin();
++  assert.equal(poses.length, 1); assert.match(poses[0], /hang\.vrma$/);
++  assert.equal(reactions[0][0], 'window_drag');
++  h.context.window.isAgentInteractionPending = () => true;
++  await begin();
++  assert.equal(reactions.length, 1, 'Dragging while busy must not request another reaction');
++  assert.deepEqual(states.slice(-2), [true, false], 'Window dragging still starts and ends while busy');
++});
++
++test('connection Save and Enter update or clear the exact keys used by requests', () => {
++  const h = harness({ websocket_url: 'http://localhost:8643', Hermes_token: 'test-token' });
++  const url = h.elements.get('websocketUrlInput'), token = h.elements.get('tokenInput');
++  assert.equal(url.value, 'http://localhost:8643');
++  url.value = ' http://localhost:12345 ';
++  token.value = ' changed-test-token ';
++  url.listeners.keypress({ key: 'Enter' });
++  assert.equal(h.storage.get('websocket_url'), 'http://localhost:12345');
++  assert.equal(h.storage.get('Hermes_token'), 'changed-test-token');
++  url.value = ''; token.value = '';
++  h.elements.get('saveConnectBtn').click();
++  assert.equal(h.storage.has('websocket_url'), false);
++  assert.equal(h.storage.has('Hermes_token'), false);
++});
++
++test('oMLX settings restore, trim, and clear all three fields on Save or Enter', () => {
++  const saved = { hikari_desktop_profile: 'omlx', tts_url: 'http://localhost:8000', tts_token: 'saved-token', tts_model: 'saved-model' };
++  const h = harness(saved);
++  const fields = [
++    ['tts_url', h.elements.get('ttsUrlInput'), 'https://tts.example'],
++    ['tts_token', h.elements.get('ttsTokenInput'), 'new-token'],
++    ['tts_model', h.elements.get('ttsModelInput'), 'new-model'],
++  ];
++  for (const [key, input, value] of fields) {
++    assert.equal(input.value, saved[key]);
++    input.value = ` ${value} `;
++  }
++  h.elements.get('saveConnectBtn').click();
++  for (const [key, input, value] of fields) {
++    assert.equal(h.storage.get(key), value);
++    input.value = '   ';
++    input.listeners.keypress({ key: 'Enter' });
++    assert.equal(h.storage.has(key), false);
++  }
++});
++
++test('cursor/environment opt-outs are restored before renderer initialization', () => {
++  const h = harness({ desktop_cursor_gaze_enabled: 'false', environment_reactions_enabled: 'false' });
++  assert.equal(h.elements.get('desktopCursorGazeToggle').checked, false);
++  assert.equal(h.elements.get('environmentReactionsToggle').checked, false);
++});
++
++test('Eye follow changes the actual world target and zero disables automatic eye rotation', () => {
++  const h = harness();
++  const head = new THREE.Object3D(), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 800 / 600, 0.1, 20);
++  scene.add(head);
++  camera.position.set(0, 0, 5); camera.updateMatrixWorld();
++  const lookAt = { yaw: 10, pitch: 5,
++    getLookAtWorldPosition: output => head.getWorldPosition(output),
++    getLookAtWorldQuaternion: output => output.identity(), getFaceFrontQuaternion: output => output.identity(),
++  };
++  Object.assign(h.context, { camera, currentVrm: { scene, humanoid: { getRawBoneNode: () => head }, lookAt },
++    localOwnsMotion: true, mouseLookActive: true, environmentLookActive: false,
++    renderer: { domElement: { getBoundingClientRect: () => ({ left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 }) } },
++  });
++  for (const name of ['mouseLookDesired', 'mouseLookCurrent', 'mouseLookHeadPosition', 'mouseLookHeadScreenPosition', 'mouseLookForward', 'mouseLookRight', 'mouseLookUp']) h.context[name] = new THREE.Vector3();
++  h.context.mouseLookClientPosition = new THREE.Vector2(800, 300);
++  h.context.mouseLookPointer = new THREE.Vector2();
++  h.context.mouseLookHeadQuaternion = new THREE.Quaternion();
++  h.context.mouseLookFaceQuaternion = new THREE.Quaternion();
++  h.context.mouseLookTarget = new THREE.Object3D();
++  vm.runInContext(section('    function updateMouseLook(', '    /**\n     * Handle window resize'), h.context);
++  h.input('eyeFollowSlider', '20');
++  vm.runInContext('updateMouseLook(0.05);', h.context);
++  const at20 = h.context.mouseLookDesired.x;
++  h.input('eyeFollowSlider', '45');
++  vm.runInContext('updateMouseLook(0.05);', h.context);
++  assert.ok(h.context.mouseLookDesired.x > at20 * 2);
++  assert.equal(lookAt.autoUpdate, true);
++  h.input('eyeFollowSlider', '0');
++  vm.runInContext('updateMouseLook(0.05);', h.context);
++  assert.equal(lookAt.target, null);
++  assert.equal(lookAt.autoUpdate, false);
++  assert.ok(lookAt.yaw < 10);
++});
++
++test('disabled animations are blocked before loading, and idle-loop opt-out pauses the base pose', async () => {
++  const h = harness();
++  let loads = 0;
++  const idleClip = {}, idleClips = new WeakSet([idleClip]);
++  const action = { paused: false, getClip: () => idleClip, setEffectiveTimeScale() {} };
++  Object.assign(h.context, {
++    currentVrm: {}, currentAction: action, idleClips, idleExpressionClips: new WeakSet(), updateIdleExpression() {}, statusDiv: { textContent: '' },
++    CONFIG: { T_OFFSET: 0.5, TRANSITION_TIME: 0.5 }, isWindowDragging: false,
++    loader: { loadAsync: async () => { loads++; return { userData: { vrmAnimations: [{}] } }; } },
++    getVRMAUrl: file => file, createVRMAnimationClip: () => idleClip, completeStandingIdleClip,
++    blendToAnimation: async () => action,
++    idleActions: new Set(), musicSway: new MusicSway(), getMusicMotionOptions: () => ({ enabled: false }),
++  });
++  vm.runInContext(section('    function updateMusicIdleLoop(', '    function animate()'), h.context);
++  h.context.window.isAnimationUrlEnabled = url => vm.runInContext(`isAnimationUrlEnabled(${JSON.stringify(url)})`, h.context);
++  h.context.window.isAnimationEnabled = key => vm.runInContext(`isAnimationEnabled(${JSON.stringify(key)})`, h.context);
++  vm.runInContext(section('    async function startSmoothTransition(', '    function blendToAnimation('), h.context);
++  h.toggle('anim-idle_pantograph', false);
++  assert.equal(await vm.runInContext("startSmoothTransition('idle_pantograph.vrma')", h.context), null);
++  assert.equal(await vm.runInContext("prepareSpeakingAnimation('idle_pantograph.vrma')", h.context), null);
++  assert.equal(loads, 0);
++  vm.runInContext(section('    async function loadIdleLoop(', '    async function loadVRMA('), h.context);
++  h.toggle('anim-idle_loop', false);
++  assert.equal(await vm.runInContext('loadIdleLoop()', h.context), true);
++  assert.equal(action.paused, true);
++  h.toggle('anim-idle_loop', true);
++  await vm.runInContext('loadIdleLoop()', h.context);
++  assert.equal(action.paused, false);
++});
++
++test('voice settings save wake words/follow-up and serialize microphone start/stop; failures restore Off', async () => {
++  const h = harness();
++  let releaseStart, failStart = false, stopped = 0;
++  Object.assign(h.context, {
++    voiceAddressingGate: new VoiceAddressingGate(), voicePerception: null, awarenessController: null,
++    worldStateStore: { applyPatch() {} }, updateHikariState() {}, setTimeout, clearTimeout,
++    VoicePerception: class {
++      async start() { if (failStart) throw new Error('test permission denial'); await new Promise(resolve => { releaseStart = resolve; }); }
++      async stop() { stopped++; }
++    },
++  });
++  h.context.window.electronAPI.voice = { setEnabled: async () => ({ stt: { available: true } }) };
++  vm.runInContext(section("        const voiceToggle = document.getElementById('voiceListeningToggle');", "        window.addEventListener('beforeunload'"), h.context);
++  const wake = h.elements.get('wakeWordInput'), followUp = h.elements.get('voiceFollowUpToggle');
++  wake.value = '  å°å?  '; wake.listeners.change();
++  assert.equal(h.storage.get('voice_wake_word'), 'å°å?');
++  assert.deepEqual(Array.from(h.context.voiceAddressingGate.wakeWords), ['å°å?']);
++  followUp.checked = true; followUp.listeners.change();
++  assert.equal(h.context.voiceAddressingGate.followUpDurationMs, 5000);
++  followUp.checked = false; followUp.listeners.change();
++  assert.equal(h.context.voiceAddressingGate.followUpDurationMs, 0);
++  const voice = h.elements.get('voiceListeningToggle');
++  voice.checked = true;
++  const starting = voice.listeners.change();
++  assert.equal(voice.disabled, true);
++  await new Promise(resolve => setImmediate(resolve));
++  releaseStart(); await starting;
++  assert.equal(voice.disabled, false);
++  assert.equal(h.storage.get('voice_listening_enabled'), 'true');
++  voice.checked = false; await voice.listeners.change();
++  assert.equal(stopped, 1);
++  assert.equal(h.storage.get('voice_listening_enabled'), 'false');
++  failStart = true; voice.checked = true; await voice.listeners.change();
++  assert.equal(voice.checked, false);
++  assert.equal(voice.disabled, false);
++  assert.equal(h.storage.get('voice_listening_enabled'), 'false');
++});
++import { gestures } from '../electron/gesture-policy.js';
++
++test('VRM locks the paired voice without overwriting the saved manual profile',()=>{
++ const h=harness({tts_model:'HikariTTS2',hikari_tts_profile:'drama',hikari_desktop_profile:'codex'});
++ const model=h.elements.get('ttsModelInput'), provider=h.elements.get('chatProvider');
++ provider.value='vrm';provider.listeners.change();
++ assert.equal(model.readOnly,true);
++ assert.equal(model.value,profiles.vrm.ttsModel);
++ h.elements.get('saveConnectBtn').click();
++ assert.equal(h.storage.get('tts_model'),'HikariTTS2');
++ assert.equal(h.storage.get('hikari_desktop_profile'),'vrm');
++ provider.value='codex';provider.listeners.change();
++ assert.equal(model.value,'HikariTTS2');
++ assert.equal(model.readOnly,false);
++});
+diff --git a/test/electron-speech-segments.test.js b/test/electron-speech-segments.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/electron-speech-segments.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { splitSpeechSegments, prepareSpeechSegments, formatCaption } from '../electron/speech-segments.js';
++
++test('Electron splits Chinese, Japanese, and Latin punctuation and keeps closing quotes', () => {
++  assert.deepEqual(splitSpeechSegments('「早晨，老師！」好嗎？\n再見。'), ['「早晨，', '老師！」', '好嗎？', '再見。']);
++  assert.deepEqual(splitSpeechSegments('おはよう、せんせい！げんき？'), ['おはよう、', 'せんせい！', 'げんき？']);
++  assert.deepEqual(splitSpeechSegments('One, two; three: four... Really?! Yes.'),
++    ['One,', 'two;', 'three:', 'four...', 'Really?!', 'Yes.']);
++});
++
++test('Electron handles escaped/newline boundaries, decimals, times, and empty segments', () => {
++  assert.deepEqual(splitSpeechSegments('  3.14 at 10:30.\\nNext\r\n\nLast\rEnd  '),
++    ['3.14 at 10:30.', 'Next', 'Last', 'End']);
++  assert.deepEqual(splitSpeechSegments(null), []);
++  assert.deepEqual(splitSpeechSegments('老師！\n。\n😊'), ['老師！。😊']);
++});
++
++test('Electron prepares each punctuation phrase immediately in playback order', async () => {
++  const requests = [];
++  const prepared = prepareSpeechSegments(input => { requests.push(input); return input.text; }, 'はい、わかった！', 1.2);
++  assert.deepEqual(requests, [{ text: 'はい、', speed: 1.2 }, { text: 'わかった！', speed: 1.2 }]);
++  assert.deepEqual(await Promise.all(prepared.map(item => item.result)), ['はい、', 'わかった！']);
++});
++
++test('emoji tails stay on the final phrase, including newlines, flags, keycaps and ZWJ sequences', () => {
++  for (const emoji of ['😊', '👩🏽‍💻', '🇭🇰', '1️⃣', '❤️']) {
++    assert.deepEqual(splitSpeechSegments(`早晨，老師！\n ${emoji}`), ['早晨，', `老師！${emoji}`]);
++    assert.equal(formatCaption(`老師！ ${emoji}`), `老師${emoji}`);
++  }
++});
++
++test('captions remove punctuation and CJK boundary spacing without changing VO text', () => {
++  assert.equal(formatCaption('「早晨， 老師！」'), '早晨老師');
++  assert.equal(formatCaption(' Hello, world! '), 'Hello world');
++  assert.equal(formatCaption('第一句。\n第二句！'), '第一句第二句');
++  assert.deepEqual(splitSpeechSegments('早晨，老師！'), ['早晨，', '老師！']);
++});
++
++test('tone dashes stay visible while ordinary caption punctuation is removed', () => {
++  assert.equal(formatCaption('老師——早晨，呀！💚'), '老師——早晨呀💚');
++  assert.deepEqual(splitSpeechSegments('老師——早晨，呀！'), ['老師——早晨，', '呀！']);
++});
+diff --git a/test/gestures.test.js b/test/gestures.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/gestures.test.js
+@@ -0,0 +1,53 @@
++import {motions} from '../electron/motion-options.js';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { gestures, createGestureSelector } from '../electron/gesture-policy.js';
++import { IDLE_VRMA_FILE_NAMES } from '../electron/animation-catalog.js';
++import { RESPONSE_INSTRUCTIONS } from '../electron/agent-response-contract.js';
++import { readFileSync } from 'node:fs';
++import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
++import { VRMAnimationLoaderPlugin } from '@pixiv/three-vrm-animation';
++
++const files = Object.keys(gestures);
++for (const [key, text] of Object.entries({ nod: 'うん、そうだね', right: '右かな', no: 'ううん', glance: 'どこかな', volunteer: 'ヒカリがやるよ', unwind: 'ねむい' })) {
++  test('gesture cue, prompt and standing rig for ' + key, async () => {
++    const file = 'react_' + key + '.vrma';
++    assert.ok(motions[file.slice(0,-5)][0]);
++    assert.match(RESPONSE_INSTRUCTIONS,/current list/);
++    assert.match(readFileSync(new URL('../electron/app.js', import.meta.url),'utf8'),/Animation files: .*availableAnimationList/);
++    assert.ok(!IDLE_VRMA_FILE_NAMES.includes(file));
++    const choose = createGestureSelector();
++    assert.equal(choose({ text }, files, () => false, 1), null);
++    assert.equal(choose({ text }, files, () => true, 2).file, file);
++    assert.equal(choose({ text }, files, () => true, 3), null);
++    const bytes = readFileSync(new URL('../electron/assets/VRMA/' + file, import.meta.url));
++    const loader = new GLTFLoader().register(parser => new VRMAnimationLoaderPlugin(parser));
++    const gltf = await loader.parseAsync(new Uint8Array(bytes).buffer, '');
++    const clip = gltf.userData.vrmAnimations[0];
++    assert.ok(clip.duration > 1 && clip.duration < 5);
++    assert.equal(clip.humanoidTracks.translation.size, 0);
++    for (const [bone, track] of clip.humanoidTracks.rotation) {
++      assert.doesNotMatch(bone, /hips|leg|foot/i);
++      assert.ok(track.values.every(Number.isFinite));
++    }
++  });
++}
++test('explicit motion wins and silent or unrelated replies get no gesture', () => {
++  const choose = createGestureSelector();
++  const animation = { file: 'wave_fast.vrma', timing: 'after' };
++  assert.equal(choose({ reply: false, text: 'ごめん' }, files, () => true), null);
++  assert.equal(choose({ text: 'おやすみ' }, files, () => true), null);
++  assert.equal(choose({ animation, text: 'ごめん' }, files, () => true), animation);
++});
++
++test('direct requests override repetitive guesses, with opt-outs and a cooldown', () => {
++  const select = createGestureSelector();
++  const pick = (message, now, enabled = () => true) =>
++    select({ text: 'えっ', animation: { file: 'react_nod.vrma' } }, files, enabled, now, message)?.file;
++  assert.equal(pick('', 1), 'react_nod.vrma');
++  assert.equal(pick('', 15000), undefined);
++  assert.equal(pick('唔想做功課就搖下頭啦', 16000), 'react_no.vrma');
++  assert.equal(pick('唔好搖頭', 17000), undefined);
++  assert.equal(pick('舉手！', 18000, () => false), undefined);
++  assert.equal(pick('扮眼瞓啦', 19000), 'react_unwind.vrma');
++});
+diff --git a/test/history-reply-event.test.js b/test/history-reply-event.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/history-reply-event.test.js
+@@ -0,0 +1,46 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import vm from 'node:vm';
++import { readFileSync } from 'node:fs';
++
++const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf8');
++const eventSource = source.slice(source.indexOf('async function sendEventToAgent('), source.indexOf('// CORE MODULE -'));
++function harness() {
++  const requests = [], spoken = [];
++  const context = vm.createContext({
++    phoneActive: false, desktopVisible: true, agentRequestQueue: [], isAgentRequestInProgress: false,
++    window: { sendAgentMessage() {}, lipSyncSystem: { startSpeaking: async text => spoken.push(text) } },
++    logger: { info() {}, warn() {}, error() {} },
++    document: { getElementById: () => null },
++    AgentApiModule: {
++      sendAgentMessageRaw: message => new Promise(resolve => requests.push({ message, resolve })),
++      parseAgentResponse: text => ({ text }), executeAgentCommand: async command => spoken.push(command.text)
++    }
++  });
++  vm.runInContext(eventSource, context);
++  return { context, requests, spoken, send: context.sendEventToAgent };
++}
++
++test('history closed before its HTTP reply arrives is not presented and releases the event queue', async () => {
++  const h = harness();
++  let open = true;
++  const request = h.send('panel_toggle', 'History opened', { shouldPresent: () => open });
++  assert.equal(h.requests.length, 1);
++  open = false; h.requests[0].resolve('The history panel is open');
++  await request;
++  assert.deepEqual(h.spoken, []);
++  assert.equal(h.context.isAgentRequestInProgress, false);
++  assert.equal(h.context.window._agentRequestPending, false);
++});
++
++test('a stale history event queued behind another event never makes its HTTP request', async () => {
++  const h = harness();
++  const first = h.send('other', 'Current reply');
++  let open = true;
++  const queued = h.send('panel_toggle', 'History opened', { shouldPresent: () => open });
++  open = false;
++  h.requests[0].resolve('Current reply');
++  await Promise.all([first, queued]);
++  assert.equal(h.requests.length, 1);
++  assert.deepEqual(h.spoken, ['Current reply']);
++});
+diff --git a/test/japanese-speech-player.test.js b/test/japanese-speech-player.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/japanese-speech-player.test.js
+@@ -0,0 +1,408 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { createJapaneseSpeechPlayer } from '../electron/japanese-speech-player.js';
++import { prepareSpeech } from '../shared/speech-preparation.js';
++
++function harness(synthesize) {
++  const mouth = [], revoked = [], audios = [];
++  let amplitude = 128;
++  const player = createJapaneseSpeechPlayer({
++    synthesize,
++    onMouth: shape => mouth.push(shape),
++    createUrl: () => 'blob:voice',
++    revokeUrl: url => revoked.push(url),
++    createAudio: () => {
++      const audio = {
++        paused: true,
++        play() { this.paused = false; this.onplaying?.(); return Promise.resolve(); },
++        pause() { this.paused = true; },
++        removeAttribute() {}, load() {},
++      };
++      audios.push(audio);
++      return audio;
++    },
++    createContext: () => ({
++      destination: {},
++      createAnalyser: () => ({ fftSize: 256, connect() {}, getByteTimeDomainData(data) { data.fill(amplitude); } }),
++      createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} }),
++      createDynamicsCompressor: () => ({
++        threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 },
++        attack: { value: 0 }, release: { value: 0 }, connect() {},
++      }),
++      createMediaElementSource: () => ({ connect() {} }),
++      resume: async () => {}, close: async () => {},
++    }),
++  });
++  return { player, mouth, revoked, audios, setAmplitude: value => { amplitude = value; } };
++}
++
++function controlledAudioHarness(synthesize, onPlaying = () => {}) {
++  const audios = [], revoked = [];
++  let playCount = 0;
++  const player = createJapaneseSpeechPlayer({
++    synthesize,
++    onPlaying,
++    createUrl: () => 'blob:voice',
++    revokeUrl: url => revoked.push(url),
++    createAudio: () => {
++      const audio = {
++        paused: true,
++        play() { playCount++; this.paused = false; return Promise.resolve(); },
++        pause() { this.paused = true; },
++        removeAttribute() {}, load() {},
++      };
++      audios.push(audio);
++      return audio;
++    },
++    createContext: () => null,
++  });
++  return { player, audios, revoked, get playCount() { return playCount; } };
++}
++
++const result = { audio: new Uint8Array([1, 2]), durationSeconds: 2 };
++const tick = () => new Promise(resolve => setImmediate(resolve));
++
++test('history reply expiring after synthesis or just before playing is skipped cleanly', async () => {
++  let finish, open = true, started = 0;
++  const h = controlledAudioHarness(() => new Promise(resolve => { finish = resolve; }));
++  const waiting = h.player.speak('ひらいた', 1, { shouldPlay: () => open, onStart: () => started++ });
++  open = false; finish(result);
++  assert.equal(await waiting, false);
++  assert.equal(h.playCount, 0);
++
++  open = true;
++  const next = controlledAudioHarness(async () => result);
++  const playing = next.player.speak('ひらいた', 1, { shouldPlay: () => open, onStart: () => started++ });
++  await tick();
++  open = false;
++  next.audios[0].onplaying();
++  assert.equal(await playing, false);
++  assert.equal(next.audios[0].paused, true);
++  assert.equal(started, 0);
++});
++
++test('beforePlay waits for synthesis and onStart waits for actual playback once', async () => {
++  let finishSynthesis, finishBeforePlay;
++  let captionCalls = 0, animationCalls = 0, beforePlayCalls = 0;
++  let onStartCalls = 0, onPlayingCalls = 0;
++  const h = controlledAudioHarness(
++    () => new Promise(resolve => { finishSynthesis = resolve; }),
++    () => { onPlayingCalls++; }
++  );
++  const speaking = h.player.speak('先生、おはよう。', 1, {
++    beforePlay: async () => {
++      beforePlayCalls++;
++      captionCalls++;
++      animationCalls++;
++      await new Promise(resolve => { finishBeforePlay = resolve; });
++    },
++    onStart: () => { onStartCalls++; },
++  });
++
++  await tick();
++  assert.equal(beforePlayCalls, 0);
++  assert.equal(captionCalls, 0);
++  assert.equal(animationCalls, 0);
++  assert.equal(onStartCalls, 0);
++  assert.equal(h.playCount, 0);
++
++  finishSynthesis(result);
++  await tick();
++  assert.equal(beforePlayCalls, 1);
++  assert.equal(captionCalls, 1);
++  assert.equal(animationCalls, 1);
++  assert.equal(h.playCount, 0, 'audio must wait for beforePlay to finish');
++  assert.equal(onStartCalls, 0);
++
++  finishBeforePlay();
++  await tick();
++  assert.equal(h.playCount, 1);
++  assert.equal(onStartCalls, 0, 'play() alone is not the actual playing event');
++
++  h.audios[0].onplaying();
++  h.audios[0].onplaying();
++  assert.equal(onStartCalls, 1);
++  assert.equal(onPlayingCalls, 2, 'the existing onPlaying callback still follows each playing event');
++  h.audios[0].onended();
++  assert.equal(await speaking, true);
++});
++
++test('beforePlay voiceGain ramps through a peak-catching Web Audio compressor', async () => {
++  let sourceTarget, analyserTarget, gainTarget, compressorTarget, compressorValues, scheduled;
++  const audio = {
++    paused: true,
++    play() { this.paused = false; return Promise.resolve(); },
++    pause() { this.paused = true; },
++    removeAttribute() {}, load() {},
++  };
++  const player = createJapaneseSpeechPlayer({
++    synthesize: async () => result,
++    createUrl: () => 'blob:voice',
++    revokeUrl: () => {},
++    createAudio: () => audio,
++    createContext: () => ({
++      currentTime: 4,
++      destination: {},
++      createAnalyser: () => ({ fftSize: 256, connect(target) { analyserTarget = target; } }),
++      createGain: () => ({
++        gain: {
++          cancelScheduledValues: time => { scheduled = { cancelledAt: time }; },
++          setValueAtTime: (value, time) => { scheduled.initial = [value, time]; },
++          linearRampToValueAtTime: (value, time) => { scheduled.ramp = [value, time]; },
++        },
++        connect(target) { gainTarget = target; },
++      }),
++      createDynamicsCompressor: () => {
++        compressorValues = {
++          threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 },
++          attack: { value: 0 }, release: { value: 0 },
++        };
++        compressorValues.connect = target => { compressorTarget = target; };
++        return compressorValues;
++      },
++      createMediaElementSource: () => ({ connect(target) { sourceTarget = target; } }),
++      resume: async () => {}, close: async () => {},
++    }),
++  });
++
++  const speaking = player.speak('こんにちは', 1, {
++    beforePlay: ({ canBoost }) => {
++      assert.equal(canBoost, true);
++      return { voiceGain: 0.9 / 0.7 };
++    },
++  });
++  await tick();
++  assert.ok(sourceTarget);
++  assert.ok(analyserTarget);
++  assert.ok(gainTarget);
++  assert.ok(compressorTarget);
++  assert.deepEqual({
++    threshold: compressorValues.threshold.value,
++    knee: compressorValues.knee.value,
++    ratio: compressorValues.ratio.value,
++    attack: compressorValues.attack.value,
++    release: compressorValues.release.value,
++  }, { threshold: -3, knee: 0, ratio: 20, attack: 0.003, release: 0.1 });
++  assert.deepEqual(scheduled, { cancelledAt: 4, initial: [0, 4], ramp: [0.9 / 0.7, 4.25] });
++  audio.onended();
++  assert.equal(await speaking, true);
++});
++
++test('native audio fallback ramps from silence to 90% voice level', async () => {
++  const h = controlledAudioHarness(async () => result);
++  const speaking = h.player.speak('こんにちは', 1, {
++    beforePlay: ({ canBoost }) => {
++      assert.equal(canBoost, false);
++      return { voiceGain: 0.9 };
++    },
++  });
++  await tick();
++  assert.equal(h.audios[0].volume, 0);
++  await new Promise(resolve => setTimeout(resolve, 80));
++  assert.ok(h.audios[0].volume > 0 && h.audios[0].volume < 1);
++  await new Promise(resolve => setTimeout(resolve, 220));
++  assert.equal(h.audios[0].volume, 0.9);
++  h.audios[0].onended();
++  assert.equal(await speaking, true);
++});
++
++test('native audio fallback applies the quieter media voice level before playback', async () => {
++  const h = controlledAudioHarness(async () => result);
++  const speaking = h.player.speak('こんにちは', 1, {
++    fadeIn: false, beforePlay: () => ({ voiceGain: 0.45 }),
++  });
++  await tick();
++  assert.equal(h.playCount, 1);
++  assert.equal(h.audios[0].volume, 0.45);
++  h.audios[0].onended();
++  assert.equal(await speaking, true);
++});
++
++test('cancelling during pending beforePlay never starts audio', async () => {
++  let finishBeforePlay;
++  const h = controlledAudioHarness(async () => result);
++  let onStartCalls = 0;
++  const speaking = h.player.speak('こんにちは', 1, {
++    beforePlay: () => new Promise(resolve => { finishBeforePlay = resolve; }),
++    onStart: () => { onStartCalls++; },
++  });
++
++  await tick();
++  assert.equal(h.playCount, 0);
++  assert.equal(typeof finishBeforePlay, 'function');
++  h.player.stop();
++  assert.equal(await speaking, false);
++
++  finishBeforePlay();
++  await tick();
++  assert.equal(h.playCount, 0);
++  assert.equal(onStartCalls, 0);
++  assert.equal(h.audios[0].paused, true);
++});
++
++test('voice receives Japanese; mouth follows sound and silence; finishes on audio end', async () => {
++  let input;
++  const h = harness(async value => { input = value; return result; });
++  let completed = false;
++  const playing = h.player.speak('先生、おはよう。', 1.1).then(value => { completed = true; return value; });
++  await tick();
++  assert.deepEqual(input, { text: '先生、おはよう。', speed: 1.1 });
++  assert.equal(completed, false);
++  h.setAmplitude(180);
++  await new Promise(resolve => setTimeout(resolve, 65));
++  assert.equal(h.mouth.at(-1), 'aa');
++  h.setAmplitude(128);
++  await new Promise(resolve => setTimeout(resolve, 65));
++  assert.equal(h.mouth.at(-1), 'neutral');
++  h.audios[0].onended();
++  assert.equal(await playing, true);
++  assert.deepEqual(h.revoked, ['blob:voice']);
++  assert.equal(h.mouth.at(-1), 'neutral');
++});
++
++test('cancel during generation prevents late audio playback', async () => {
++  let deliver;
++  const h = harness(() => new Promise(resolve => { deliver = resolve; }));
++  const playing = h.player.speak('こんにちは');
++  await tick();
++  h.player.stop();
++  assert.equal(await playing, false);
++  deliver(result);
++  await tick();
++  assert.equal(h.audios.length, 0);
++});
++
++test('cancel during playback closes mouth and releases audio', async () => {
++  const h = harness(async () => result);
++  const playing = h.player.speak('こんにちは');
++  await tick();
++  h.player.stop();
++  assert.equal(await playing, false);
++  assert.equal(h.audios[0].paused, true);
++  assert.deepEqual(h.revoked, ['blob:voice']);
++  assert.equal(h.mouth.at(-1), 'neutral');
++});
++
++test('generation failure propagates without constructing fallback speech', async () => {
++  const h = harness(async () => { throw new Error('offline'); });
++  await assert.rejects(h.player.speak('こんにちは'), /offline/);
++  assert.equal(h.audios.length, 0);
++  assert.equal(h.mouth.at(-1), 'neutral');
++});
++
++test('native player consumes prepared synthesis without a duplicate request', async () => {
++  let synthesisCalls = 0;
++  const prepared = prepareSpeech(async () => { synthesisCalls++; return result; }, 'こんにちは', 1.2);
++  const h = controlledAudioHarness(async () => { throw new Error('must use prepared audio'); });
++  const speaking = h.player.speak('こんにちは', 1.2, { prepared });
++  await tick();
++  assert.equal(synthesisCalls, 1);
++  assert.equal(h.playCount, 1);
++  h.audios[0].onended();
++  assert.equal(await speaking, true);
++});
++
++test('stopping native playback aborts pending prepared synthesis', async () => {
++  let signal;
++  let finish;
++  const prepared = prepareSpeech((_input, options) => {
++    signal = options.signal;
++    return new Promise(resolve => { finish = resolve; });
++  }, 'こんにちは');
++  const h = controlledAudioHarness(async () => { throw new Error('must use prepared audio'); });
++  const speaking = h.player.speak('こんにちは', 1, { prepared });
++  await tick();
++  h.player.stop();
++  assert.equal(await speaking, false);
++  assert.equal(signal.aborted, true);
++  finish(result);
++  await tick();
++  assert.equal(h.audios.length, 0);
++});
++
++test('native player treats a pre-cancelled prepared handle as a clean stop', async () => {
++  const prepared = prepareSpeech(() => new Promise(() => {}), 'こんにちは');
++  prepared.cancel();
++  const h = controlledAudioHarness(async () => { throw new Error('must use prepared audio'); });
++  assert.equal(await h.player.speak('こんにちは', 1, { prepared }), false);
++  assert.equal(h.audios.length, 0);
++});
++
++test('audio errors reject and clean up the object URL', async () => {
++  const h = harness(async () => result);
++  const playing = h.player.speak('こんにちは');
++  await tick();
++  const rejection = assert.rejects(playing, /playback failed/);
++  h.audios[0].onerror();
++  await rejection;
++  assert.deepEqual(h.revoked, ['blob:voice']);
++});
++
++test('blocked browser playback retries the same audio from a gesture without resynthesis', async () => {
++  let generated = 0, attempts = 0, retry, audio;
++  const player = createJapaneseSpeechPlayer({
++    synthesize: async () => { generated++; return result; },
++    createContext: () => null,
++    createUrl: () => 'blob:blocked', revokeUrl() {},
++    createAudio: () => (audio = {
++      paused: true, pause() {}, removeAttribute() {}, load() {},
++      play() {
++        attempts++;
++        if (attempts === 1) return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
++        this.paused = false;
++        this.onplaying?.();
++        return Promise.resolve();
++      }
++    }),
++    onPlaybackBlocked: handler => { retry = handler; },
++  });
++  const pending = player.speak('こんにちは');
++  await tick();
++  assert.equal(typeof retry, 'function');
++  await retry();
++  audio.onended();
++  assert.equal(await pending, true);
++  assert.equal(generated, 1);
++  assert.equal(attempts, 2);
++});
++
++test('stopping a blocked browser reply cancels its prompt and prevents late playback', async () => {
++  let signal, retry, attempts = 0;
++  const player = createJapaneseSpeechPlayer({
++    synthesize: async () => result,
++    createContext: () => null,
++    createUrl: () => 'blob:blocked', revokeUrl() {},
++    createAudio: () => ({
++      pause() {}, removeAttribute() {}, load() {},
++      play() { attempts++; return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' })); }
++    }),
++    onPlaybackBlocked: (handler, cancelSignal) => {
++      retry = handler; signal = cancelSignal;
++      return new Promise(() => {});
++    },
++  });
++  const pending = player.speak('こんにちは');
++  await tick();
++  player.stop();
++  assert.equal(await pending, false);
++  assert.equal(signal.aborted, true);
++  await assert.rejects(retry(), /cancelled/);
++  assert.equal(attempts, 1);
++});
++
++test('latency stage hooks expose setup and playback request before actual playing', async () => {
++  const stages = [];
++  const h = controlledAudioHarness(async () => result);
++  const speaking = h.player.speak('おはよう。', 1, {
++    fadeIn: false,
++    onTiming: stage => stages.push(stage),
++    beforePlay: async () => {},
++    onStart: () => stages.push('actual_speech_start'),
++  });
++  await tick();
++  assert.deepEqual(stages, ['audio_setup_started', 'audio_setup_finished', 'before_play_started', 'before_play_finished', 'playback_requested']);
++  h.audios[0].onplaying();
++  assert.equal(stages.at(-1), 'actual_speech_start');
++  h.audios[0].onended();
++  await speaking;
++});
+diff --git a/test/local-attention.test.js b/test/local-attention.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/local-attention.test.js
+@@ -0,0 +1,71 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { LocalAttentionController, localMotionAllowed } from '../electron/local-attention.js';
++import { WorldStateStore } from '../electron/world-state-store.js';
++
++function fixture() {
++  let time = 1000;
++  const now = () => time;
++  const controller = new LocalAttentionController({ now });
++  const store = new WorldStateStore({ now });
++  return { controller, store, advance: ms => { time += ms; }, now,
++    read: options => controller.update(store.getSnapshot(), options) };
++}
++test('cursor decays without an IPC update; stale coordinates never remain latched', () => {
++  const f = fixture();
++  f.store.applyPatch({ desktop: { pointer: { x: 30, y: 50, updatedAt: f.now(), stale: false } } });
++  assert.equal(f.read().attention, 'cursor');
++  f.advance(2100); assert.equal(f.read().attention, 'neutral');
++});
++test('typing settles toward screen, then returns to neutral on stop or expiry', () => {
++  const f = fixture();
++  f.store.applyPatch({ desktop: { activity: { typing: true, updatedAt: f.now() } } });
++  assert.equal(f.read().attention, 'neutral');
++  f.advance(300); assert.equal(f.read().attention, 'screen');
++  f.advance(500); f.store.applyPatch({ desktop: { activity: { typing: false } } });
++  assert.equal(f.read().attention, 'neutral');
++  f.store.applyPatch({ desktop: { activity: { typing: true, updatedAt: f.now() } } });
++  f.read(); f.advance(300); assert.equal(f.read().attention, 'screen');
++  f.advance(3100); assert.equal(f.read().attention, 'neutral');
++});
++test('speaking wins over thinking and typing, while dragging has exclusive ownership', () => {
++  const f = fixture();
++  f.store.applyPatch({ hikari: { speaking: true, thinking: true } });
++  assert.equal(f.read().attention, 'user');
++  f.advance(500); f.store.applyPatch({ hikari: { speaking: false } });
++  assert.equal(f.read().attention, 'thinking');
++  f.store.applyPatch({ hikari: { dragging: true } });
++  assert.equal(f.read().behavior, 'dragging');
++});
++test('window changes give one brief shift; heartbeat metadata does not retrigger', () => {
++  const f = fixture();
++  f.store.applyPatch({ desktop: { appName: 'A', contextUpdatedAt: f.now() } }); f.read();
++  f.store.applyPatch({ desktop: { appName: 'B' } }); assert.equal(f.read().attention, 'screen');
++  f.advance(1500); assert.equal(f.read().attention, 'neutral');
++  f.store.applyPatch({ desktop: { contextUpdatedAt: f.now() } }); assert.equal(f.read().attention, 'neutral');
++});
++test('screen changes expire and cooldown prevents repeated shifts', () => {
++  const f = fixture(); f.read();
++  f.store.applyPatch({ desktop: { screen: { changeAt: f.now(), changeLevel: 'major', changeStale: false } } });
++  assert.equal(f.read().attention, 'screen');
++  f.advance(1500); f.store.applyPatch({ desktop: { screen: { changeAt: f.now() } } });
++  assert.equal(f.read().attention, 'neutral');
++});
++test('idle ages locally and active input leaves relaxed idle', () => {
++  const f = fixture(); f.store.applyPatch({ desktop: { activity: { lastInputAt: f.now() } } });
++  f.advance(60001); assert.equal(f.read().behavior, 'calm_idle');
++  f.advance(240000); assert.equal(f.read().behavior, 'deep_idle');
++  f.store.applyPatch({ desktop: { pointer: { x: 1, y: 1, updatedAt: f.now(), stale: false }, activity: { lastInputAt: f.now() } } });
++  assert.equal(f.read().attention, 'cursor');
++});
++test('desktop cursor opt-out preserves local canvas tracking with its own expiry', () => {
++  const f = fixture();
++  f.store.applyPatch({ desktop: { pointer: { x: 1, y: 1, updatedAt: f.now(), stale: false } } });
++  assert.equal(f.read({ cursorEnabled: false }).attention, 'neutral');
++  assert.equal(f.read({ cursorEnabled: false, localPointer: { x: 10, y: 20, updatedAt: f.now(), local: true } }).attention, 'cursor');
++});
++test('all scripted, transition, drag and direct owners suppress local motion', () => {
++  assert.equal(localMotionAllowed(), true);
++  for (const owner of ['scripted', 'transitioning', 'dragging', 'direct']) assert.equal(localMotionAllowed({ [owner]: true }), false);
++  assert.equal(localMotionAllowed({ scripted: false }), true);
++});
+diff --git a/test/native.smoke.mjs b/test/native.smoke.mjs
+new file mode 100644
+--- /dev/null
++++ b/test/native.smoke.mjs
+@@ -0,0 +1,10 @@
++import {app} from 'electron';
++import {once} from 'node:events';
++import test from 'node:test';
++app.whenReady().then(async()=>{
++  const main=await import('../electron/desktop-awareness-main.js');
++  if(!main.DesktopAwarenessService) throw Error('No awareness');
++  await import('./desktop-awareness.test.js');
++  await new Promise(r=>setTimeout(r,1600));
++  app.exit(process.exitCode||0);
++});
+diff --git a/test/reaction-policy.test.js b/test/reaction-policy.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/reaction-policy.test.js
+@@ -0,0 +1,51 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { createTouchPolicy, quietWork, workKey } from '../electron/reaction-policy.js';
++import { readFileSync } from 'node:fs';
++test('rapid touches still change expression but do not queue repeated dialogue', () => {
++    const p = createTouchPolicy();
++    assert.match(p.touch('head', 0).message, /First touch/);
++    p.remember('ふふっ');
++    assert.deepEqual(p.touch('arm', 2000), { face: 'surprised' });
++    assert.match(p.touch('head', 10000).message, /Repeated touch.*ふふっ/);
++    assert.equal(p.touch('head', 25000).message, undefined);
++    assert.match(p.touch('head', 71000).message, /First touch/);
++});
++test('work dedupes across trigger changes and edit markers without silencing other windows', () => {
++    const input = {trigger:'typing_session_end',context:{appName:'Editor',windowTitle:'notes * 12'}};
++    const recent = [{trigger:input.trigger,workKey:workKey(input),timestamp:0}];
++    const change = {trigger:'window_changed',context:{appName:'Editor',windowTitle:'notes 13'}};
++    assert.ok(quietWork(change, recent, 0, 250000));
++    assert.ok(!quietWork(change, recent, 0, 300000));
++    assert.ok(!quietWork({...change,context:{appName:'Other'}}, recent, 0, 100000));
++    assert.ok(!quietWork({...input,trigger:'idle_return'}, recent, 0, 50000));
++    assert.ok(quietWork(input, [], 0, 119999));
++    assert.ok(!quietWork(input, [], 0, 120000));
++});
++test('Hikari expression presets use existing morph targets and keep all speech presets', () => {
++    const data = readFileSync(new URL('../electron/assets/VRM/sample.vrm',import.meta.url));
++    const json = JSON.parse(data.subarray(20,20+data.readUInt32LE(12)));
++    const groups = json.extensions.VRM.blendShapeMaster.blendShapeGroups;
++    for (const preset of ['a','i','u','e','o','blink']) assert.ok(groups.some(g=>g.presetName===preset));
++    const added=groups.filter(g=>g.name.startsWith('hikari'));
++    assert.equal(added.length,10);
++    for (const group of added) for (const {mesh,index,weight} of group.binds) {
++        assert.ok(json.meshes[mesh].extras.targetNames[index]);
++        assert.ok(weight>0 && weight<=100);
++    }
++});
++
++import {createGestureSelector} from '../electron/gesture-policy.js';
++test('cap pose respects user requests, negation and the motion toggle', () => {
++    const choose = createGestureSelector();
++    const file = 'idle_pantograph.vrma';
++    const run = (message, enabled=true) => choose({text:'うん',animation:{file}}, [file], ()=>enabled, 1, message);
++    assert.equal(run('對我眨下眼啦'), null);
++    assert.equal(run('唔好做受電弓'), null);
++    assert.equal(run('做受電弓啦', false), null);
++    assert.equal(run('做受電弓啦').file, file);
++});
++test('a wink alone suppresses a stray look-around', () => {
++    const file = 'react_glance.vrma';
++    assert.equal(createGestureSelector()({text:'えっ',animation:{file}}, [file], ()=>true, 0, '對我眨下眼啦'), null);
++});
+diff --git a/test/reply-timing.test.js b/test/reply-timing.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/reply-timing.test.js
+@@ -0,0 +1,72 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { createReplyTimingRecorder } from '../electron/reply-timing.js';
++
++function harness(limit = 200) {
++  let clock = 0;
++  const values = new Map(), logs = [];
++  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
++  const recorder = createReplyTimingRecorder({ now: () => clock, storage, log: record => logs.push(record), limit });
++  return { recorder, storage, values, logs, at(value) { clock = value; } };
++}
++
++test('request-to-first-playback separates HTTP, first audio render and residual waits without double-counting queue overlap', () => {
++  const h = harness(), trace = h.recorder.begin();
++  const http = trace.span('agent_http', 0);
++  h.at(100); http('received'); trace.responseReady('not stored transcript');
++  const audio = trace.span('audio_render', 0), queue = trace.span('command_queue');
++  h.at(130); audio('ready'); trace.mark('first_audio_ready');
++  h.at(160); queue(); trace.mark('speech_queued');
++  h.at(170); trace.mark('speech_queue_released'); trace.mark('audio_setup_started');
++  h.at(180); trace.mark('audio_setup_finished'); const animation = trace.span('animation_prepare');
++  h.at(200); animation(); trace.mark('volume_setup_started');
++  h.at(210); trace.mark('volume_setup_finished'); trace.mark('playback_requested');
++  h.at(220); trace.speechStarted();
++  const record = h.recorder.getRecords()[0];
++  assert.equal(record.totalToSpeechMs, 220);
++  assert.equal(record.agentReplyMs, 100);
++  assert.equal(record.audioRenderingMs, 30);
++  assert.equal(record.otherWaitingMs, 90);
++  assert.deepEqual(record.waitsMs, { commandQueue: 60, speechQueue: 10, audioSetup: 10, animationPrepare: 20, volumeSetup: 10, playbackStart: 10 });
++  h.at(900); trace.speechStarted(); trace.finish('completed');
++  assert.equal(h.recorder.getRecords()[0].totalToSpeechMs, 220);
++  assert.equal(h.recorder.getRecords()[0].marks.finished, 900);
++  assert.equal(h.recorder.exportJSON().includes('not stored transcript'), false);
++});
++
++test('formatting repair HTTP attempts and parallel chunk rendering are reported individually', () => {
++  const h = harness(), trace = h.recorder.begin('greeting');
++  const first = trace.span('agent_http', 0); h.at(100); first();
++  h.at(110); const repair = trace.span('agent_http', 1); h.at(160); repair(); trace.responseReady('reply');
++  assert.equal(h.recorder.consume('reply'), trace);
++  const audio = trace.span('audio_render', 0), second = trace.span('audio_render', 1);
++  h.at(180); audio('ready'); h.at(190); trace.speechStarted();
++  h.at(240); second('ready'); trace.finish('completed');
++  const record = h.recorder.getRecords()[0];
++  assert.equal(record.httpAttempts, 2);
++  assert.equal(record.firstAgentReplyMs, 100);
++  assert.equal(record.repairHttpMs, 50);
++  assert.equal(record.audioRenderingMs, 20);
++  assert.equal(record.otherWaitingMs, 20);
++  assert.equal(record.spans.at(-1).durationMs, 80);
++});
++
++test('failed or nonspoken responses never invent speech latency; records persist with a bounded history', () => {
++  const h = harness(2);
++  for (const outcome of ['http_failed', 'no_speech', 'cancelled']) {
++    const trace = h.recorder.begin(); const http = trace.span('agent_http'); h.at(100); http(outcome); trace.finish(outcome);
++  }
++  assert.equal(h.recorder.getRecords().length, 2);
++  assert.equal(h.recorder.getRecords()[0].totalToSpeechMs, null);
++  assert.equal(h.recorder.getRecords()[0].otherWaitingMs, null);
++  const restored = createReplyTimingRecorder({ storage: h.storage });
++  assert.deepEqual(restored.getRecords(), h.recorder.getRecords());
++  restored.clear(); assert.deepEqual(restored.getRecords(), []);
++});
++
++test('identical replies still retain their individual request timing', () => {
++  const h = harness(), a = h.recorder.begin('greeting'), b = h.recorder.begin('touch');
++  a.responseReady('same'); b.responseReady('same');
++  assert.equal(h.recorder.consume('same'), a);
++  assert.equal(h.recorder.consume('same'), b);
++});
+diff --git a/test/shared-services.test.js b/test/shared-services.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/shared-services.test.js
+@@ -0,0 +1,323 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++
++import { createServices } from '../shared/services.js';
++import { createRemoteTtsService, validateRemoteTtsUrl } from '../electron/remote-tts-main.js';
++
++const SAMPLE_RATE = 24_000;
++
++function makeWav({ sampleRate = SAMPLE_RATE, channels = 1, frames = 1, extraChunk = false } = {}) {
++  const dataOffset = extraChunk ? 46 : 36;
++  const dataBytes = frames * channels * 2;
++  const bytes = new Uint8Array(dataOffset + 8 + dataBytes);
++  const view = new DataView(bytes.buffer);
++  bytes.set(new TextEncoder().encode('RIFF'), 0);
++  view.setUint32(4, bytes.byteLength - 8, true);
++  bytes.set(new TextEncoder().encode('WAVEfmt '), 8);
++  view.setUint32(16, 16, true);
++  view.setUint16(20, 1, true);
++  view.setUint16(22, channels, true);
++  view.setUint32(24, sampleRate, true);
++  view.setUint32(28, sampleRate * channels * 2, true);
++  view.setUint16(32, channels * 2, true);
++  view.setUint16(34, 16, true);
++  if (extraChunk) {
++    bytes.set(new TextEncoder().encode('JUNK'), 36);
++    view.setUint32(40, 1, true);
++  }
++  bytes.set(new TextEncoder().encode('data'), dataOffset);
++  view.setUint32(dataOffset + 4, dataBytes, true);
++  return bytes;
++}
++
++function wavResponse(audio = makeWav(), headers = {}) {
++  return new Response(audio, {
++    headers: {
++      'content-type': 'audio/wav',
++      'x-audio-duration': '1.25',
++      'x-audio-sample-rate': String(SAMPLE_RATE),
++      'x-audio-channels': '1',
++      ...headers
++    }
++  });
++}
++
++test('browser chat posts only the app payload to the same-origin API and returns Response', async () => {
++  const calls = [];
++  const signal = new AbortController().signal;
++  const response = new Response(JSON.stringify({ choices: [] }), { status: 200 });
++  const services = createServices({
++    electronAPI: undefined,
++    fetchImpl: async (...args) => { calls.push(args); return response; }
++  });
++
++  assert.deepEqual(services.capabilities, {
++    electron: false,
++    browser: true,
++    chat: true,
++    tts: true,
++    health: true,
++    nativeTts: false,
++    windowControl: false,
++    desktopAwareness: false,
++    nativeSpeechRecognition: false,
++    microphoneCapture: typeof globalThis.navigator?.mediaDevices?.getUserMedia === 'function'
++  });
++  const result = await services.chat({ messages: [{ role: 'user', content: 'hello' }], model: 'hikari' }, {
++    gatewayUrl: 'https://must-not-leak.example', token: 'browser-secret', signal
++  });
++  assert.equal(result, response);
++  assert.equal(calls[0][0], '/api/chat');
++  assert.deepEqual({ ...calls[0][1], signal: undefined }, {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
++    body: JSON.stringify({ messages: [{ role: 'user', content: 'hello' }], model: 'hikari' }),
++    signal: undefined
++  });
++  assert.equal(calls[0][1].signal.aborted, false);
++});
++
++test('Electron chat keeps caller gateway, token, and abort signal configurable', async () => {
++  const calls = [];
++  const api = { setWindowPosition() {}, tts: { synthesize: async () => null } };
++  const response = new Response('{}', { status: 503 });
++  const services = createServices({
++    electronAPI: api,
++    fetchImpl: async (...args) => { calls.push(args); return response; }
++  });
++  const signal = new AbortController().signal;
++  const actual = await services.chat({ messages: [], model: 'hikari' }, {
++    gatewayUrl: 'ws://127.0.0.1:8643', token: 'desktop-token', signal
++  });
++
++  assert.equal(actual, response);
++  assert.equal(calls[0][0], 'http://127.0.0.1:8643/v1/chat/completions');
++  assert.equal(calls[0][1].headers.Authorization, 'Bearer desktop-token');
++  assert.equal(calls[0][1].signal.aborted, false);
++  assert.equal(services.capabilities.electron, true);
++  assert.equal(services.capabilities.nativeTts, true);
++  assert.equal(services.capabilities.windowControl, true);
++});
++
++test('Electron chat delegates to the desktop process and preserves HTTP errors and cancellation', async () => {
++  const calls = [];
++  let finishRequest;
++  const services = createServices({
++    electronAPI: {
++      hermes: {
++        chat(id, body, options) {
++          calls.push({ id, body, options });
++          return new Promise(resolve => { finishRequest = resolve; });
++        },
++        cancelChat(id) {
++          assert.equal(id, calls.at(-1).id);
++          finishRequest({ body: null, status: 204 });
++        }
++      }
++    },
++    fetchImpl: () => assert.fail('Desktop chat should not use renderer fetch')
++  });
++  const body = { messages: [{ role: 'user', content: 'hello' }], model: 'hikari' };
++  const options = { gatewayUrl: 'http://10.211.55.7:8643', token: 'test-token', sessionId: 'hikari-main' };
++  const request = services.chat(body, options);
++  assert.deepEqual(calls[0].body, body);
++  assert.deepEqual(calls[0].options, options);
++  finishRequest({ body: '{"error":"invalid token"}', status: 401, statusText: 'Unauthorized' });
++  const response = await request;
++  assert.equal(response.status, 401);
++  assert.deepEqual(await response.json(), { error: 'invalid token' });
++
++  const controller = new AbortController();
++  const pending = services.chat(body, { ...options, signal: controller.signal });
++  controller.abort();
++  await assert.rejects(pending, { name: 'AbortError' });
++});
++
++test('browser TTS validates the WAV and returns audio metadata', async () => {
++  const calls = [];
++  const services = createServices({
++    electronAPI: null,
++    fetchImpl: async (...args) => { calls.push(args); return wavResponse(); }
++  });
++
++  const result = await services.synthesize({ text: '  こんにちは  ', speed: 1.1 }, { ttsUrl: '  ', ttsToken: 'unused' });
++  assert.deepEqual(result, {
++    audio: makeWav(), durationSeconds: 1.25, sampleRate: SAMPLE_RATE, channels: 1, voice: 'custom_voice'
++  });
++  assert.equal(calls[0][0], '/api/tts');
++  assert.deepEqual(JSON.parse(calls[0][1].body), { text: 'こんにちは', speed: 1.1 });
++  assert.equal(calls[0][1].headers.Accept, 'audio/wav');
++});
++
++test('Electron TTS uses its native adapter and normalizes the result shape', async () => {
++  const nativeCalls = [];
++  const services = createServices({
++    electronAPI: { tts: { synthesize: async (input) => {
++      nativeCalls.push(input);
++      return { audio: makeWav(), durationSeconds: 1.25, sampleRate: SAMPLE_RATE, channels: 1 };
++    } } },
++    fetchImpl: async () => { throw new Error('native path should not fetch'); }
++  });
++
++  const result = await services.synthesize({ text: ' hello ', speed: 1 }, { ttsUrl: '', ttsModel: 'unused' });
++  assert.deepEqual(nativeCalls, [{ text: 'hello', speed: 1 }]);
++  assert.equal(result.voice, 'custom_voice');
++  assert.deepEqual(result.audio, makeWav());
++});
++
++test('configured oMLX TTS posts speech with a bearer token and reads metadata from WAV chunks', async () => {
++  const calls = [];
++  const audio = makeWav({ sampleRate: 48_000, channels: 2, frames: 12_000, extraChunk: true });
++  const services = createServices({
++    electronAPI: { tts: { synthesize: async () => assert.fail('oMLX should bypass the native adapter') } },
++    fetchImpl: async (...args) => {
++      calls.push(args);
++      return new Response(audio, { headers: { 'Content-Type': 'audio/wav' } });
++    }
++  });
++  const baseUrl = 'http://10.211.55.7:8000';
++  const speechUrl = `${baseUrl}/v1/audio/speech`;
++
++  for (const ttsUrl of [` ${baseUrl}/ `, `${speechUrl}/`]) {
++    const result = await services.synthesize({ text: '  hello  ', speed: 1.25 }, {
++      ttsUrl, ttsToken: 'test-token', ttsModel: ' speech-model '
++    });
++    const [url, request] = calls.at(-1);
++    assert.equal(url, speechUrl);
++    assert.equal(request.method, 'POST');
++    assert.deepEqual(request.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer test-token' });
++    assert.deepEqual(JSON.parse(request.body), { model: 'speech-model', input: 'hello', speed: 1.25, response_format: 'wav' });
++    assert.deepEqual(result, { audio, durationSeconds: 0.25, sampleRate: 48_000, channels: 2, voice: 'custom_voice' });
++  }
++});
++
++test('oMLX TTS rejects malformed WAV audio and invalid WAV metadata', async () => {
++  const badPcm = makeWav();
++  new DataView(badPcm.buffer).setUint16(34, 8, true);
++  const invalidResponses = [
++    [makeWav().subarray(0, 45), 'INVALID_TTS_AUDIO'],
++    [badPcm, 'INVALID_TTS_AUDIO'],
++    [makeWav({ sampleRate: 7_000 }), 'INVALID_TTS_METADATA'],
++    [makeWav({ frames: 0 }), 'INVALID_TTS_METADATA'],
++  ];
++  for (const [audio, code] of invalidResponses) {
++    const services = createServices({ fetchImpl: async () => new Response(audio) });
++    await assert.rejects(services.synthesize({ text: 'hello', speed: 1 }, {
++      ttsUrl: 'https://tts.example', ttsModel: 'speech-model'
++    }), { code });
++  }
++});
++
++test('oMLX TTS requires a non-empty model and reports upstream HTTP failures', async () => {
++  let requestCount = 0;
++  const services = createServices({ fetchImpl: async () => {
++    requestCount++;
++    return new Response('Model unavailable', { status: 503 });
++  } });
++  const input = { text: 'hello', speed: 1 };
++  const ttsUrl = 'https://tts.example';
++  await assert.rejects(services.synthesize(input, { ttsUrl, ttsModel: ' ' }), { code: 'INVALID_TTS_MODEL' });
++  assert.equal(requestCount, 0);
++  await assert.rejects(services.synthesize(input, { ttsUrl, ttsModel: 'speech-model' }), {
++    code: 'TTS_HTTP_ERROR', status: 503, message: 'TTS request failed (HTTP 503): Model unavailable'
++  });
++  assert.equal(requestCount, 1);
++});
++
++test('TTS rejects malformed metadata, mismatched WAV data, and oversized responses', async () => {
++  const badMetadata = createServices({
++    electronAPI: null,
++    fetchImpl: async () => wavResponse(makeWav(), { 'x-audio-sample-rate': '999999' })
++  });
++  await assert.rejects(badMetadata.synthesize({ text: 'hello', speed: 1 }), { code: 'INVALID_TTS_METADATA' });
++
++  const mismatchedWav = createServices({
++    electronAPI: null,
++    fetchImpl: async () => wavResponse(makeWav({ sampleRate: 22_050 }))
++  });
++  await assert.rejects(mismatchedWav.synthesize({ text: 'hello', speed: 1 }), { code: 'TTS_METADATA_MISMATCH' });
++
++  const oversized = createServices({
++    electronAPI: null,
++    fetchImpl: async () => wavResponse(new Uint8Array(32 * 1024 * 1024 + 1))
++  });
++  await assert.rejects(oversized.synthesize({ text: 'hello', speed: 1 }), { code: 'RESPONSE_TOO_LARGE' });
++});
++
++test('browser service validates synthesis inputs before making a request', async () => {
++  let requestCount = 0;
++  const services = createServices({
++    electronAPI: null,
++    fetchImpl: async () => { requestCount += 1; return wavResponse(); }
++  });
++  await assert.rejects(services.synthesize({ text: '   ', speed: 1 }), RangeError);
++  await assert.rejects(services.synthesize({ text: 'hello', speed: 2.1 }), RangeError);
++  await assert.rejects(services.synthesize({ text: 'x'.repeat(501), speed: 1 }), RangeError);
++  assert.equal(requestCount, 0);
++});
++
++test('health check reads same-origin JSON and returns parsed service state', async () => {
++  const calls = [];
++  const health = { ok: true, hermes: { configured: true, reachable: true }, tts: { configured: true, reachable: true } };
++  const services = createServices({
++    electronAPI: null,
++    fetchImpl: async (...args) => { calls.push(args); return Response.json(health); }
++  });
++  assert.deepEqual(await services.getHealth(), health);
++  assert.equal(calls[0][0], '/api/health');
++  assert.equal(calls[0][1].method, 'GET');
++});
++
++test('HTTP errors include status and bounded diagnostic metadata', async () => {
++  const services = createServices({
++    electronAPI: null,
++    fetchImpl: async () => new Response('x'.repeat(10_000), { status: 502, statusText: 'Bad Gateway' })
++  });
++  await assert.rejects(services.getHealth(), (error) => {
++    assert.equal(error.code, 'HEALTH_HTTP_ERROR');
++    assert.equal(error.status, 502);
++    assert.equal(error.statusText, 'Bad Gateway');
++    assert.ok(error.bodySnippet.length <= 1_024);
++    assert.match(error.message, /truncated/);
++    return true;
++  });
++});
++
++test('remote TTS accepts loopback HTTP only and shares the browser transport', async () => {
++  assert.equal(validateRemoteTtsUrl('http://localhost:3000/'), 'http://localhost:3000');
++  assert.equal(validateRemoteTtsUrl('http://127.0.0.2:4567'), 'http://127.0.0.2:4567');
++  assert.throws(() => validateRemoteTtsUrl('https://localhost:3000'), /loopback address/);
++  assert.throws(() => validateRemoteTtsUrl('http://example.com:3000'), /loopback address/);
++  assert.throws(() => validateRemoteTtsUrl('http://arbitrary.localhost:3000'), /loopback address/);
++
++  const calls = [];
++  const service = createRemoteTtsService({
++    url: 'http://127.0.0.1:4567',
++    fetch: async (...args) => { calls.push(args); return wavResponse(); },
++    timeoutMs: 100
++  });
++  const result = await service.synthesize({ text: 'hello', speed: 1 });
++  assert.equal(calls[0][0], 'http://127.0.0.1:4567/api/tts');
++  assert.equal(result.voice, 'custom_voice');
++  service.dispose();
++  await assert.rejects(service.synthesize({ text: 'hello', speed: 1 }), { code: 'SERVICE_DISPOSED' });
++});
++
++test('disposing the remote TTS service aborts an in-flight request', async () => {
++  let observedSignal;
++  const service = createRemoteTtsService({
++    url: 'http://localhost:8012',
++    fetch: async (_url, init) => {
++      observedSignal = init.signal;
++      return new Promise((_resolve, reject) => {
++        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
++      });
++    },
++    timeoutMs: 60_000
++  });
++  const pending = service.synthesize({ text: 'hello', speed: 1 });
++  await new Promise((resolve) => setImmediate(resolve));
++  service.dispose();
++  await assert.rejects(pending, { code: 'SERVICE_DISPOSED' });
++  assert.equal(observedSignal.aborted, true);
++});
+diff --git a/test/voice-addressing.test.js b/test/voice-addressing.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/voice-addressing.test.js
+@@ -0,0 +1,24 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { VoiceAddressingGate, suppressSelfVoice } from '../electron/voice-addressing.js';
++
++test('wake invocation is stripped and addressed content passes through', () => {
++  const gate = new VoiceAddressingGate();
++  assert.deepEqual(gate.process('Hikari, What time is it?', 100), { addressed: true, wakeActivated: false, wakeExpiresAt: 0, text: 'What time is it?' });
++});
++
++test('wake-only opens a short session for the next utterance', () => {
++  const gate = new VoiceAddressingGate({ wakeDurationMs: 8000 });
++  const wake = gate.process('Hey Hikari', 100);
++  assert.equal(wake.wakeActivated, true);
++  assert.equal(gate.process('Please help me', 700).addressed, true);
++  assert.equal(gate.process('ambient words', 9000).addressed, false);
++});
++
++test('ambient speech is discarded and self voice is suppressed through the tail', () => {
++  const gate = new VoiceAddressingGate();
++  assert.deepEqual(gate.process('just talking to someone', 10), { addressed: false, wakeActivated: false, wakeExpiresAt: 0, text: '' });
++  assert.equal(suppressSelfVoice({ speaking: true, now: 20 }), true);
++  assert.equal(suppressSelfVoice({ speaking: false, now: 100, tailUntil: 101 }), true);
++  assert.equal(suppressSelfVoice({ speaking: false, now: 102, tailUntil: 101 }), false);
++});
+diff --git a/test/voice-profiles.test.js b/test/voice-profiles.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/voice-profiles.test.js
+@@ -0,0 +1,42 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { desktopProfile, telegramDialogue, profiles } from '../shared/voice-profiles.js';
++import { createTelegramHandler } from '../tools/telegram.mjs';
++
++test('VRM ignores stale chat and TTS settings, preserves explicit manual mode', () => {
++  const data = { hikari_provider: 'codex', tts_model: profiles.telegram.ttsModel };
++  const storage = { getItem: key => data[key] };
++  assert.deepEqual(desktopProfile(storage), { provider: 'omlx', ttsModel: 'Hikari-Style-Bert-VITS2-MLX', ttsUrl: 'http://127.0.0.1:8000' });
++  data.hikari_desktop_profile = 'codex';
++  assert.equal(desktopProfile(storage).provider, 'codex');
++  assert.equal(desktopProfile(storage).ttsModel, data.tts_model);
++});
++
++test('Telegram keeps tags in speech and requires private owner, separate ChatGPT prompt and Fish model', async () => {
++  const calls = [];
++  const handle = createTelegramHandler({ owner: '42', storage: {values:new Map(),getItem(k){return this.values.get(k)},setItem(k,v){this.values.set(k,v)}}, chat: async messages => {
++    calls.push(messages);
++    assert.match(messages[0].content, /jp_script MUST start/);
++    return { content: JSON.stringify({ text: '[softly] 晚安', jp_script: '[softly] おやすみ。[chuckles] またね。' }) };
++  }, services: { async synthesize(input, opts) {
++    assert.equal(input.text, '[softly] おやすみ。[chuckles] またね。');
++    assert.equal(opts.ttsModel, 'Hikari-Fish-Drama-3-MLX');
++    return { audio: 'wav' };
++  } } });
++  const message = { chat: { type: 'private', id: 42 }, from: { id: 42 }, text: '晚安' };
++  assert.equal(await handle({ ...message, from: { id: 55 } }), undefined);
++  assert.equal(await handle({ ...message, chat: { type: 'group', id: 42 } }), undefined);
++  assert.equal(calls.length, 0);
++  assert.deepEqual(await handle(message), { caption: '晚安', audio: 'wav' });
++  await handle(message);
++  assert.equal(calls[1].length, 4);
++});
++
++test('Telegram repairs missing or unsupported cues and rejects empty scripts', () => {
++  const speak = jp_script => telegramDialogue(JSON.stringify({ text: 'Hi', jp_script })).speech;
++  assert.equal(speak('おはよう'), '[calmly] おはよう');
++  assert.equal(speak('[weird] おはよう'), '[calmly] おはよう');
++  assert.equal(speak('[Softly][laughs] おはよう'), '[softly] おはよう');
++  assert.throws(() => speak('[laughs]'));
++  assert.throws(() => speak('hello'));
++});
+diff --git a/test/world-state.test.js b/test/world-state.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/world-state.test.js
+@@ -0,0 +1,113 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createWorldState, deriveDesktopActivityState, expireWorldStateFields, mergeWorldStatePatch, sanitizeRendererWorldPatch, serializeWorldStateForAgent } from '../electron/world-state.js';
++import { WorldStateStore } from '../electron/world-state-store.js';
++import { chooseCharacterBehavior, CharacterBehaviorController } from '../electron/character-behavior.js';
++
++test('world state patches merge without dropping unrelated fields and advance revision', () => {
++  const state = createWorldState();
++  const next = mergeWorldStatePatch(state, { desktop: { appName: 'Code', activity: { typing: true } } }, 10);
++  assert.equal(next.revision, 1);
++  assert.equal(next.updatedAt, 10);
++  assert.equal(next.desktop.appName, 'Code');
++  assert.equal(next.desktop.activity.typing, true);
++  assert.equal(next.browser.available, false);
++});
++
++test('stale summaries and pointer values are omitted from agent context', () => {
++  const state = mergeWorldStatePatch(createWorldState(), { desktop: { appName: 'Code', screen: { lastSummary: 'stale text', summaryAt: 1, available: true }, pointer: { x: 10, y: 20, updatedAt: 1 } } }, 1);
++  const fresh = expireWorldStateFields(state, 200_000);
++  assert.equal(fresh.desktop.screen.lastSummary, '');
++  assert.equal(fresh.desktop.pointer.x, null);
++  assert.equal(serializeWorldStateForAgent(state, 200_000).includes('stale text'), false);
++});
++
++test('agent context includes a fresh text summary but never exact pointer coordinates', () => {
++  const state = mergeWorldStatePatch(createWorldState(), { desktop: {
++    appName: 'Visual Studio Code', windowTitle: 'app.js — hikari', contextUpdatedAt: 1000,
++    activity: { updatedAt: 1000, lastInputAt: 1000 },
++    pointer: { x: 820, y: 440, updatedAt: 1000 },
++    screen: { lastSummary: 'Active window: Visual Studio Code — app.js; a typing session was observed.', summaryAt: 1000, summaryStale: false, available: false, visionAvailable: false }
++  } }, 1000);
++  const serialized = serializeWorldStateForAgent(state, 1100);
++  assert.match(serialized, /Visual Studio Code/);
++  assert.match(serialized, /a typing session was observed/);
++  assert.doesNotMatch(serialized, /820|440/);
++});
++
++test('store publishes renderer mirror updates to subscribers', () => {
++  const store = new WorldStateStore({ now: () => 12 });
++  let observed;
++  const unsubscribe = store.subscribe((state) => { observed = state; });
++  store.applyPatch({ hikari: { speaking: true } });
++  unsubscribe();
++  assert.equal(observed.hikari.speaking, true);
++  assert.equal(store.getSnapshot().updatedAt, 12);
++});
++
++test('renderer patch validation allows only typed Hikari and microphone fields', () => {
++  assert.deepEqual(sanitizeRendererWorldPatch({
++    hikari: { speaking: true, currentBehavior: 'speaking', attentionTarget: 'user-pointer', appName: 'forbidden', thinking: 'false' },
++    desktop: { appName: 'forbidden' }, audio: { microphone: { voiceActive: false, permission: 'granted' } }
++  }), { hikari: { speaking: true, currentBehavior: 'speaking', attentionTarget: 'user-pointer' }, audio: { microphone: { voiceActive: false } } });
++  const next = mergeWorldStatePatch(createWorldState(), { desktop: { appName: 4, unknown: 'ignored' }, hikari: { speaking: 'false' } }, 10);
++  assert.equal(next.desktop.appName, '');
++  assert.equal(next.desktop.unknown, undefined);
++  assert.equal(next.hikari.speaking, false);
++});
++
++test('world state marks activity, context, audio, Hikari, and pointer stale by age', () => {
++  const state = mergeWorldStatePatch(createWorldState(), {
++    desktop: {
++      appName: 'Code', contextUpdatedAt: 1,
++      activity: { typing: true, lastInputAt: 1, updatedAt: 1 },
++      pointer: { x: 20, y: 30, updatedAt: 1 },
++      screen: { changeLevel: 'major', changeAt: 1 }
++    },
++    audio: { system: { available: true, running: true, updatedAt: 1 } },
++    hikari: { speaking: true }
++  }, 1);
++  const stale = expireWorldStateFields(state, 200_000);
++  assert.equal(stale.desktop.contextStale, true);
++  assert.equal(stale.desktop.activity.typing, false);
++  assert.equal(stale.desktop.activity.stale, true);
++  assert.equal(stale.desktop.pointer.x, null);
++  assert.equal(stale.desktop.screen.changeLevel, 'unknown');
++  assert.equal(stale.audio.system.stale, true);
++  assert.equal(stale.hikari.speaking, false);
++});
++
++test('store snapshots and subscriber values cannot mutate its internal state', () => {
++  let now = 9;
++  const store = new WorldStateStore({ now: () => now });
++  const unsubscribe = store.subscribe((state) => { state.hikari.speaking = false; });
++  store.applyPatch({ hikari: { speaking: true } });
++  unsubscribe();
++  const snapshot = store.getSnapshot();
++  snapshot.hikari.speaking = false;
++  assert.equal(store.getSnapshot().hikari.speaking, true);
++  now = 70_010;
++  assert.equal(store.getSnapshot().hikari.stale, true);
++  assert.equal(store.getSnapshot().hikari.speaking, false);
++});
++
++test('aggregated activity includes typing and measured idle time', () => {
++  assert.deepEqual(deriveDesktopActivityState({ typingSession: {}, lastInputAt: 10 }, 2000), {
++    typing: true, scrolling: false, clicking: false, lastInputAt: 10, idleForMs: 1990, idle: false
++  });
++  assert.equal(deriveDesktopActivityState({ lastInputAt: 1 }, 60_001).idle, true);
++});
++
++test('behavior arbitration favors direct interaction over passive state', () => {
++  assert.equal(chooseCharacterBehavior({ hikari: { dragging: true, speaking: true }, desktop: { activity: { typing: true } } }), 'dragging');
++  assert.equal(chooseCharacterBehavior({ hikari: { speaking: true, listening: true } }), 'speaking');
++});
++
++test('behavior controller applies a minimum hold before downgrading', () => {
++  let now = 0; const applied = [];
++  const controller = new CharacterBehaviorController({ now: () => now, minHoldMs: 500, applyBehavior: (value) => applied.push(value) });
++  controller.update({ hikari: { speaking: true } });
++  now = 100; assert.equal(controller.update({ desktop: { activity: { typing: true } } }), 'speaking');
++  now = 1000; assert.equal(controller.update({ desktop: { activity: { typing: true } } }), 'typing');
++  assert.deepEqual(applied, ['speaking', 'typing']);
++});
+diff --git a/tools/local.hikari.core.plist b/tools/local.hikari.core.plist
+new file mode 100644
+--- /dev/null
++++ b/tools/local.hikari.core.plist
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++ <key>Label</key><string>local.hikari.core</string>
++ <key>ProgramArguments</key><array>
++  <string>/Applications/Hikari.app/Contents/MacOS/hikari</string>
++  <string>--background</string>
++ </array>
++ <key>RunAtLoad</key><true/>
++ <key>LimitLoadToSessionType</key><string>Aqua</string>
++</dict>
++</plist>
+diff --git a/tools/telegram.mjs b/tools/telegram.mjs
+new file mode 100644
+--- /dev/null
++++ b/tools/telegram.mjs
+@@ -0,0 +1,2 @@
++// The installed Electron process owns the only poller.
++export { createTelegramHandler } from '../shared/telegram.js';

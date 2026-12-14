@@ -12,18 +12,18 @@ import {
   parseAwarenessResponse
 } from '../electron/desktop-awareness-renderer.js';
 
-test('awareness activity tuning catches short typing bursts without lowering scroll thresholds', () => {
-  assert.equal(awarenessConfig.activity.minimumTypingKeys, 3);
-  assert.equal(awarenessConfig.activity.typingPauseMs, 1500);
+test('awareness activity tuning waits for sustained typing without lowering scroll thresholds', () => {
+  assert.equal(awarenessConfig.activity.minimumTypingKeys, 24);
+  assert.equal(awarenessConfig.activity.typingPauseMs, 5500);
   assert.equal(awarenessConfig.screen.typingChangeThreshold, 0);
   assert.equal(awarenessConfig.activity.minimumWheelEvents, 3);
   assert.equal(awarenessConfig.activity.scrollPauseMs, 800);
 });
 
-test('awareness reaction tuning allows modestly more timely normal reactions', () => {
-  assert.equal(awarenessConfig.observation.minimumAgentAnalysisIntervalMs, 4000);
-  assert.equal(awarenessConfig.reaction.normalSpeechCooldownMs, 20000);
-  assert.equal(awarenessConfig.reaction.normalBudgetCount, 6);
+test('awareness reaction tuning limits normal reactions', () => {
+  assert.equal(awarenessConfig.observation.minimumAgentAnalysisIntervalMs, 9000);
+  assert.equal(awarenessConfig.reaction.normalSpeechCooldownMs, 75000);
+  assert.equal(awarenessConfig.reaction.normalBudgetCount, 3);
 });
 
 test('active-window metadata stays owner-only and avoids helper Screen Recording checks', () => {
@@ -56,11 +56,10 @@ test('parseAwarenessResponse accepts an explicit silent decision', () => {
 
 test('parseAwarenessResponse accepts a reaction and trims its text', () => {
   assert.deepEqual(
-    parseAwarenessResponse('{"react":true,"text":"  Looks familiar.  ","animation":{"file":"wave.vrma"}}'),
+    parseAwarenessResponse('{"react":true,"text":"  みおぼえがあるね。  ","animation":{"file":"wave.vrma"}}'),
     {
       react: true,
-      text: 'Looks familiar.',
-      text_ja: '',
+      text: 'みおぼえがあるね。',
       animation: { file: 'wave.vrma' },
       expression: null
     }
@@ -141,7 +140,7 @@ test('buildAwarenessPrompt carries functional context without imposing an agent 
   assert.match(prompt, /Use silence for brief\/trivial activity/);
   assert.match(prompt, /do not infer private content/i);
   assert.match(prompt, /\{"reply":false\}/);
-  assert.match(prompt, /shared spoken-response protocol, including paired "segments"/);
+  assert.match(prompt, /shared spoken-response protocol/);
   assert.match(prompt, /add "reply":true/);
   assert.match(prompt, /Return only one JSON object/);
 });

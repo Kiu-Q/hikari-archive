@@ -9,7 +9,7 @@ function hasFreshTempo(signal, now) {
 
 // An additive layer restored before each mixer tick, so it never changes clips.
 export class MusicSway {
-  constructor({ maxAngle = 6 * Math.PI / 180 } = {}) {
+  constructor({ maxAngle = 3.4 * Math.PI / 180 } = {}) {
     this.maxAngle = maxAngle; this.angle = 0; this.layers = [];
     this.phase = null; this.rate = null; this.phasePull = 0; this.lastBeatAt = null; this.weight = 0;
     this.divider = null; this.pendingDivider = null; this.dividerVotes = 0;
@@ -76,7 +76,7 @@ export class MusicSway {
       }
       if (!blocked) target = Math.cos(this.phase) * this.maxAngle * this.weight;
     }
-    this.angle += (target - this.angle) * (1 - Math.exp(-dt * (wantedWeight ? 10 : 4)));
+    this.angle += (target - this.angle) * (1 - Math.exp(-dt * (wantedWeight ? 8 : 4)));
     if (!fresh && this.weight === 0 && Math.abs(this.angle) < .00001) {
       this.phase = null; this.rate = null; this.phasePull = 0; this.lastBeatAt = null;
       this.divider = null; this.pendingDivider = null; this.dividerVotes = 0;

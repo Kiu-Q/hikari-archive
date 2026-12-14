@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><title>Hikari · Motion review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px system-ui;color:#202c47;background:#f6f7fb;display:grid;grid-template-columns:222px 1fr min(30vw,320px);height:100vh}
+aside,article{padding:22px 16px;background:white;display:flex;flex-direction:column;gap:14px;min-height:0;overflow:auto}
+h2,h3,p{margin:0}h2{letter-spacing:-1px}small,label{font-size:11px;letter-spacing:1.4px;font-weight:650;color:#647391}
+button,select,textarea,a{font:inherit;color:inherit;border:0;padding:10px;border-radius:10px;background:#eef1f7;cursor:pointer}button:hover,a:hover{background:#dce5fa}button.active{background:#273b64;color:white}
+nav{overflow:auto;flex:1}nav button{display:block;width:100%;text-align:left;background:white;margin-bottom:2px}
+main{display:flex;flex-direction:column;min-width:0;background:radial-gradient(ellipse at top,#fafcff,#c5d4eb);padding:14px}
+div,footer{display:flex;gap:5px;align-items:center;justify-content:center;flex-wrap:wrap}
+section{flex:1;min-height:0;position:relative}canvas{position:absolute;cursor:grab}input{accent-color:#466be5;min-width:50px;flex:1}textarea{resize:vertical;min-height:150px;flex:1;cursor:text;line-height:1.6}footer{background:white;padding:9px;border-radius:14px}
+a{text-decoration:none;text-align:center}#status{color:#186555}#time{font:12px monospace}#name{font-size:21px}p{color:#66738c;line-height:1.5}
+[hidden]{display:none!important}#motion{background:#edf3ff;padding:12px;border-radius:12px}#motion label{letter-spacing:0;font-size:14px;color:#203456}#motion input{min-width:0}#motion select{background:white}#motion div{justify-content:space-between}#sync{font-size:12px;color:#196346}dialog{width:660px;border:none;border-radius:18px;color:inherit}dialog::backdrop{background:#16213999}dialog div{justify-content:start;border-top:1px solid #dde4ee;padding:12px}dialog p{width:100%}dialog a{color:#2358a4}dialog form{float:right}#ideas{background:#dce8ff}
+#motion #studio-face{justify-content:flex-start;gap:4px;margin:6px 0}
+#studio-face button,#clear-faces{padding:5px 8px;font-size:12px;border-radius:15px;background:white}
+#studio-face button[aria-pressed=true]{background:#273b64;color:white}
+#studio-face button[aria-pressed=true]::before{content:'✓ '}
+#studio-face button:disabled,#clear-faces:disabled{opacity:.6;cursor:default}
+#idle-options{margin-top:8px}#idle-hint{font-size:12px;margin:4px 0}
+</style>
+<aside><h2>✦ Hikari</h2><small id=count>REVIEW STUDIO</small><div><button id=poses>Poses</button><button id=faces>Faces</button></div><button id=ideas>Illustration picks ↗</button><nav></nav><a href=/notes download="Hikari-feedback.json">Export feedback ↓</a></aside>
+<main><div><button id=front>Front</button><button id=side>Side</button><button id=closeup>Face</button><button id=back>Back</button></div><section></section><footer><button id=play>Pause</button><button id=restart>↺</button><input type=range min=0 step=.001 value=0 id=seek><span id=time></span><select id=speed><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option></select></footer></main>
+<article><small>REVIEW NOTES</small><h3 id=name>Loading Hikari…</h3><p>Drag to rotate, scroll to zoom. Right-drag to pan.</p><section id=motion hidden style="flex:none"><small>HIKARI SETTINGS</small>
+<div><label><input type=checkbox id=studio-idle> Idle</label><label><input type=checkbox id=studio-ai> AI</label></div>
+<div id=idle-options><strong>Idle faces</strong><button id=clear-faces>Clear</button></div>
+<div id=studio-face role=group aria-label="Idle faces"></div>
+<p id=idle-hint>One face per idle. AI replies choose their own.</p><p id=sync>Shared with Hikari</p></section><p id=special hidden></p><div id=ratings></div><label for=note>FEEDBACK</label><textarea id=note disabled placeholder="What looks off? Write in any language."></textarea><button id=stamp>＋ Insert playback time</button><p id=status></p><div><button id=prev>← Previous</button><button id=next>Next →</button></div></article>
+<dialog><form method=dialog><button>Done</button></form><h2>Illustration picks</h2><p>Open each source and choose what to adapt for the next round.</p></dialog><script src=/viewer.js></script>

@@ -3,17 +3,19 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createJapaneseSpeechPlayer } from '../electron/japanese-speech-player.js';
-import { prepareReplySpeech, cancelSpeechPreparations, splitSpeechSegments, formatCaption, getReplySegments } from '../electron/speech-segments.js';
+import { prepareSpeechSegments, cancelSpeechPreparations, splitSpeechSegments } from '../electron/speech-segments.js';
 
 const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf8');
 const factory = source.slice(source.indexOf('    function createLipSyncSystem()'), source.indexOf('    function createBlinkSystem()'));
+const synthesizeSource = source.slice(source.indexOf('function synthesizeSpeech('), source.indexOf('function setupTokenDialog()'));
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const voice = { audio: new Uint8Array([1]), durationSeconds: 1 };
 
-function harness({ synthesize = async () => voice, begin = async () => ({ sessionId: 'reply', voiceGain: 0.9 }) } = {}) {
+function harness({ synthesize = async () => voice, begin = async () => ({ sessionId: 'reply', voiceGain: 0.9 }), saved = {} } = {}) {
   const subtitles = [], audios = [], ended = [], requests = [];
   const context = vm.createContext({
     window: { electronAPI: { replyAudio: { begin, end: async id => ended.push(id) } } },
+    localStorage: { getItem: key => saved[key] ?? null },
     services: { synthesize: (input, options) => { requests.push(input); return synthesize(input, options); } },
     createJapaneseSpeechPlayer: options => createJapaneseSpeechPlayer({ ...options,
       createContext: () => null,
@@ -25,14 +27,14 @@ function harness({ synthesize = async () => voice, begin = async () => ({ sessio
         return audio;
       },
     }),
-    prepareReplySpeech, cancelSpeechPreparations, splitSpeechSegments, formatCaption, getReplySegments,
+    prepareSpeechSegments, cancelSpeechPreparations, splitSpeechSegments,
     logger: { info() {}, warn() {} },
     updateHikariState() {}, currentIdleTimeout: null, idleSuspended: false,
     showSpeakingBubble: text => subtitles.push(text), displayCharacterAtIndex() {}, getWordCount: () => 1,
     hideSpeakingBubble() {}, scheduleRandomIdle() {}, statusDiv: { textContent: '' },
     setTimeout: callback => setTimeout(callback, 0), clearTimeout,
   });
-  const system = vm.runInContext(factory + '\ncreateLipSyncSystem();', context);
+  const system = vm.runInContext(synthesizeSource + factory + '\ncreateLipSyncSystem();', context);
   return { system, subtitles, audios, ended, requests, context };
 }
 
@@ -43,21 +45,21 @@ test('Electron streams prepared lines in order and presents corresponding subtit
     synthesize: ({ text }) => text === 'にばん。' ? new Promise(resolve => { finishSecond = resolve; }) : voice,
     begin: async () => { beginCalls++; return { sessionId: 'reply', voiceGain: 0.9 }; },
   });
-  const speaking = h.system.startSpeaking('第一句。\n第二句。', 'いちばん。\nにばん。', {
+  const speaking = h.system.startSpeaking('いちばん。\nにばん。', {
     beforePlay: () => { setupCalls++; }, onStart: () => { historyCalls++; },
   });
   assert.deepEqual(h.requests.map(input => input.text), ['いちばん。', 'にばん。']);
   await tick();
   assert.deepEqual(h.subtitles, []);
   h.audios[0].onplaying();
-  assert.deepEqual(h.subtitles, ['第一句']);
+  assert.deepEqual(h.subtitles, ['いちばん。']);
   h.audios[0].onended();
   await tick();
   assert.equal(h.audios.length, 1, 'second audio must wait for its own synthesis');
   finishSecond(voice);
   await tick();
   h.audios[1].onplaying();
-  assert.deepEqual(h.subtitles, ['第一句', '第二句']);
+  assert.deepEqual(h.subtitles, ['いちばん。', 'にばん。']);
   h.audios[1].onended();
   await speaking;
   assert.equal(historyCalls, 1);
@@ -67,19 +69,28 @@ test('Electron streams prepared lines in order and presents corresponding subtit
   assert.equal(h.system.isTalking(), false);
 });
 
-test('uncorrected legacy translation shows the whole subtitle once', async () => {
-  const h = harness();
-  const speaking = h.system.startSpeaking('完整回覆。', 'いちばん。\nにばん。');
-  await tick();
-  h.audios[0].onplaying(); h.audios[0].onended();
+test('Electron speech preparation uses the current saved TTS configuration and keeps its abort signal', async () => {
+  const saved = { tts_url: 'https://tts.example', tts_token: 'test-token', tts_model: 'speech-model' };
+  const optionsUsed = [];
+  const h = harness({ saved, synthesize: async (_input, options) => { optionsUsed.push(options); return voice; } });
+
+  const speaking = h.system.startSpeaking('おはよう！');
+  const { signal, ...config } = optionsUsed[0];
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(config, { ttsUrl: saved.tts_url, ttsToken: saved.tts_token, ttsModel: saved.tts_model });
+  h.system.stopSpeaking();
   await speaking;
-  assert.deepEqual(h.subtitles, ['完整回覆']);
-  assert.equal(h.audios.length, 1);
+
+  delete saved.tts_url;
+  const next = h.system.startSpeaking('またね。');
+  assert.equal(optionsUsed[1].ttsUrl, null);
+  h.system.stopSpeaking();
+  await next;
 });
 
-test('Electron streams punctuation-aligned captions without requiring line breaks', async () => {
+test('Electron streams Japanese phrases without requiring line breaks', async () => {
   const h = harness();
-  const speaking = h.system.startSpeaking('早晨，老師！再見。', 'おはよう、せんせい！またね。');
+  const speaking = h.system.startSpeaking('おはよう、せんせい！またね。');
   assert.deepEqual(h.requests.map(input => input.text), ['おはよう、', 'せんせい！', 'またね。']);
   for (let index = 0; index < 3; index++) {
     await tick();
@@ -87,28 +98,13 @@ test('Electron streams punctuation-aligned captions without requiring line break
     h.audios[index].onended();
   }
   await speaking;
-  assert.deepEqual(h.subtitles, ['早晨', '老師', '再見']);
-});
-
-test('paired chunks control captions and synthesis, and keep emoji with the final caption', async () => {
-  const h = harness();
-  const segments = [{ text: '早晨，', text_ja: 'おはよう、' }, { text: '老師！😊', text_ja: 'せんせい！' }];
-  const speaking = h.system.startSpeaking('stale caption', 'stale voice', { segments });
-  assert.deepEqual(h.requests.map(input => input.text), ['おはよう、', 'せんせい！']);
-  for (let index = 0; index < 2; index++) {
-    await tick();
-    h.audios[index].onplaying();
-    h.audios[index].onended();
-  }
-  await speaking;
-  assert.deepEqual(h.subtitles, ['早晨', '老師😊']);
-  assert.equal(h.audios.length, 2);
+  assert.deepEqual(h.subtitles, ['おはよう、', 'せんせい！', 'またね。']);
 });
 
 test('stopping during animation preparation prevents a late volume adjustment or subtitle', async () => {
   let finishSetup, beginCalls = 0;
   const h = harness({ begin: async () => { beginCalls++; return { sessionId: 'late' }; } });
-  const speaking = h.system.startSpeaking('早晨！', 'おはよう！', {
+  const speaking = h.system.startSpeaking('おはよう！', {
     beforePlay: () => new Promise(resolve => { finishSetup = resolve; }),
   });
   await tick();
@@ -123,7 +119,7 @@ test('stopping during animation preparation prevents a late volume adjustment or
 test('stopping while volume setup is pending restores the late session', async () => {
   let finishBegin;
   const h = harness({ begin: () => new Promise(resolve => { finishBegin = resolve; }) });
-  const speaking = h.system.startSpeaking('早晨！', 'おはよう！');
+  const speaking = h.system.startSpeaking('おはよう！');
   await tick();
   h.system.stopSpeaking();
   await speaking;
@@ -136,13 +132,13 @@ test('stopping while volume setup is pending restores the late session', async (
 test('a later synthesis failure preserves the full reply without duplicating history', async () => {
   let historyCalls = 0;
   const h = harness({ synthesize: ({ text }) => text === 'にばん。' ? Promise.reject(new Error('offline')) : voice });
-  const speaking = h.system.startSpeaking('第一句。\n第二句。', 'いちばん。\nにばん。', {
+  const speaking = h.system.startSpeaking('いちばん。\nにばん。', {
     onStart: () => { historyCalls++; }, onTextOnly: () => { historyCalls++; },
   });
   await tick();
   h.audios[0].onplaying(); h.audios[0].onended();
   await speaking;
-  assert.deepEqual(h.subtitles, ['第一句', '第一句第二句']);
+  assert.deepEqual(h.subtitles, ['いちばん。', 'いちばん。\nにばん。']);
   assert.equal(historyCalls, 1);
   assert.deepEqual(h.ended, ['reply']);
 });
@@ -152,7 +148,7 @@ test('the drag expression releases at audible speech, after preparation and befo
   const events = [];
   const h = harness({ synthesize: () => new Promise(resolve => { finishSynthesis = resolve; }) });
   h.context.window.releaseDragExpression = () => events.push('release-shy');
-  const speaking = h.system.startSpeaking('早晨！', 'おはよう！', { onStart: () => events.push('reply-expression') });
+  const speaking = h.system.startSpeaking('おはよう！', { onStart: () => events.push('reply-expression') });
   await tick();
   assert.equal(h.system.isTalking(), true, 'the talking flag includes preparation');
   assert.deepEqual(events, []);
@@ -170,7 +166,7 @@ test('failed voice synthesis does not release shy before the next actual spoken 
   const h = harness({ synthesize: async () => { throw new Error('offline'); } });
   let released = 0;
   h.context.window.releaseDragExpression = () => released++;
-  await h.system.startSpeaking('早晨！', 'おはよう！');
+  await h.system.startSpeaking('おはよう！');
   assert.equal(released, 0);
   assert.equal(h.audios.length, 0);
 });

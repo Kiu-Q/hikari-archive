@@ -148,3 +148,9 @@ out
 dist-electron/
 electron/dist-electron/
 dist-web/
+graphify-out/
+
+# Editor backups and local environment settings
+.env*~
+*.swp
+**/.!*!*

@@ -1,6 +1,6 @@
+import { quietWork, workKey } from './reaction-policy.js';
 import { awarenessConfig } from './awareness-config.js';
 import { normalizeJapaneseText } from './agent-response-contract.js';
-import { normalizePairedSegments } from './speech-segments.js';
 import { normalizeScreenshotAttachment } from './screenshot-attachment.js';
 
 const STORAGE_KEY = 'desktop_awareness_enabled';
@@ -64,17 +64,12 @@ export function parseAwarenessResponse(value) {
       ? { react: true, speak: false, visualReaction, expression: parsed.expression || { name: visualReaction, timing: 'during' } }
       : null;
   }
-  const segments = normalizePairedSegments(parsed.segments);
-  if (segments) {
-    parsed.text = segments.map(item => item.text).join('\n');
-    parsed.text_ja = segments.map(item => item.text_ja).join('\n');
-  }
-  if (typeof parsed.text !== 'string' || !parsed.text.trim()) return null;
+  const text = normalizeJapaneseText(parsed.text);
+  if (!text) return null;
   const response = {
     react: true,
-    text: parsed.text.trim(),
-    text_ja: normalizeJapaneseText(parsed.text_ja),
-    ...(segments ? { segments } : {}),
+    text,
+    ...(parsed.translation ? { translation: parsed.translation } : {}),
     animation: parsed.animation || null,
     expression: parsed.expression || null
   };
@@ -90,7 +85,7 @@ export function buildAwarenessPrompt(candidate, recentReactions = [], { captureS
     : '- None';
   const triggerGuidance = candidate.trigger === 'idle_return'
     ? `Deliberate input resumed after at least a minute without observed typing, clicking, or scrolling.
-When Hikari is free, give one short, warm welcome-back greeting in the shared bilingual response
+When Hikari is free, give one short, warm welcome-back greeting in the shared spoken response
 protocol. Make it casual and vary the wording; do not make a report about input events or the timer.
 Do not claim the user physically left, returned from somewhere, or that you know what they were doing.
 Do not add a second reaction about the resumed typing or clicking; this greeting covers that moment.`
@@ -100,12 +95,7 @@ and no recent reaction already covers this moment. Acknowledge the change withou
 report. The signal only proves that system audio output is active. Do not claim or guess the track,
 title, or content unless that information is explicitly present above.`
     : candidate.trigger === 'typing_session_end'
-      ? `A sustained or meaningful typing burst (especially 8 or more key events, or a burst lasting
-several seconds) should usually receive one brief supportive or contextual reaction when the
-assistant is idle. A tiny burst of a few keys can stay silent. Do not claim to know what was typed;
-use the supplied application and window context, and visible evidence if a screenshot is provided.
-Do not withhold a useful acknowledgment
-solely because the exact text is unavailable.`
+      ? `Even a meaningful typing session is usually ongoing work. Default to {"reply":false}. Only give a brief contextual reaction to a newly visible result or problem. Do not claim to know what was typed. No progress checks or generic encouragement.`
       : candidate.trigger === 'application_changed' || candidate.trigger === 'window_changed'
         ? `A stable move into a meaningfully different application or window can merit one short,
 context-aware reaction when its visible title or app identity gives a useful clue (for example,
@@ -158,7 +148,7 @@ Return only one JSON object. Silence:
 {"reply":false}
 
 Spoken reaction:
-Use the shared spoken-response protocol, including paired "segments", and add "reply":true.
+Use the shared spoken-response protocol and add "reply":true.
 
 The expression and animation fields are optional. Use the shared response protocol for speech. Do not add markdown.`;
 }
@@ -470,6 +460,8 @@ export class AwarenessController {
       return;
     }
 
+    // A tab switch, typing pause and click can all describe the same work.
+    if (quietWork(candidate, this.recentReactions, this.lastTypingCheck ?? -Infinity, now)) return;
     const dedupeKey = awarenessDedupeKey(candidate);
     const duplicate = this.recentReactions.some((reaction) => (
       reaction.key === dedupeKey &&
@@ -502,6 +494,7 @@ export class AwarenessController {
       return;
     }
 
+    if (candidate.trigger === 'typing_session_end') this.lastTypingCheck = now;
     await this.analyzeCandidate(candidate);
   }
 
@@ -588,7 +581,7 @@ export class AwarenessController {
       if (decision.speak === false && decision.visualReaction) {
         this.applyVisualReaction(decision.visualReaction, decision.expression);
         this.recentReactions.push({
-          key: awarenessDedupeKey(candidate), trigger: candidate.trigger,
+          key: awarenessDedupeKey(candidate), workKey: workKey(candidate), trigger: candidate.trigger,
           appName: candidate.context?.appName || '', windowTitle: candidate.context?.windowTitle || '',
           timestamp: Date.now(), reactionText: ''
         });
@@ -599,8 +592,7 @@ export class AwarenessController {
 
       const command = this.parseAgentResponse(JSON.stringify({
         text: decision.text,
-        text_ja: decision.text_ja || '',
-        segments: decision.segments,
+        translation: decision.translation,
         expression: decision.expression,
         animation: decision.animation
       }));
@@ -616,7 +608,7 @@ export class AwarenessController {
       this.lastSpeechAt = reactedAt;
       if (candidate.priority !== 'important') this.reactionTimes.push(reactedAt);
       this.recentReactions.push({
-        key: awarenessDedupeKey(candidate),
+        key: awarenessDedupeKey(candidate), workKey: workKey(candidate),
         trigger: candidate.trigger,
         appName: candidate.context?.appName || '',
         windowTitle: candidate.context?.windowTitle || '',

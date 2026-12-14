@@ -1,7 +1,7 @@
 import { desktopCapturer, systemPreferences, shell, app, screen, nativeImage, ipcMain, session, BrowserWindow, powerMonitor } from "electron";
 import path$1 from "path";
 import { fileURLToPath as fileURLToPath$1 } from "url";
-import { existsSync as existsSync$1 } from "fs";
+import { readdirSync, existsSync as existsSync$1 } from "fs";
 import { execFile as execFile$2, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -1756,6 +1756,7 @@ function createLocalTtsService(options = {}) {
 const MAX_TEXT_LENGTH = 500;
 const MAX_ERROR_BYTES = 1024;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+const MAX_CHAT_BYTES = 4 * 1024 * 1024;
 const HTTP_TTS_TIMEOUT_MS = 45e4;
 function validateSynthesisInput(input) {
   if (!input || typeof input !== "object") {
@@ -1864,8 +1865,8 @@ function validateWav(audio, sampleRate, channels) {
   const view = new DataView(audio.buffer, audio.byteOffset, audio.byteLength);
   if (view.getUint32(4, true) + 8 !== audio.byteLength) fail();
   let offset = 12;
-  let formatFound = false;
-  let dataFound = false;
+  let format;
+  let dataBytes;
   while (offset + 8 <= audio.byteLength) {
     const chunkName = ascii(offset, 4);
     const chunkSize = view.getUint32(offset + 4, true);
@@ -1874,15 +1875,21 @@ function validateWav(audio, sampleRate, channels) {
     if (chunkEnd > audio.byteLength) fail();
     if (chunkName === "fmt ") {
       if (chunkSize < 16) fail();
-      if (view.getUint16(chunkStart + 2, true) !== channels || view.getUint32(chunkStart + 4, true) !== sampleRate) {
+      format = {
+        audioFormat: view.getUint16(chunkStart, true),
+        channels: view.getUint16(chunkStart + 2, true),
+        sampleRate: view.getUint32(chunkStart + 4, true),
+        bitsPerSample: view.getUint16(chunkStart + 14, true)
+      };
+      if (sampleRate !== void 0 && (format.channels !== channels || format.sampleRate !== sampleRate)) {
         throw serviceError("TTS metadata does not match its WAV audio", { code: "TTS_METADATA_MISMATCH" });
       }
-      formatFound = true;
     }
-    if (chunkName === "data") dataFound = true;
+    if (chunkName === "data") dataBytes = chunkSize;
     offset = chunkEnd + chunkSize % 2;
   }
-  if (offset !== audio.byteLength || !formatFound || !dataFound) fail();
+  if (offset !== audio.byteLength || !format || dataBytes === void 0) fail();
+  return { ...format, dataBytes };
 }
 function makeRequestController(signal, timeoutMs, activeControllers) {
   const controller = new AbortController();
@@ -1900,25 +1907,20 @@ function makeRequestController(signal, timeoutMs, activeControllers) {
     }
   };
 }
-function createHttpTtsClient({
-  fetchImpl = globalThis.fetch,
-  endpoint = "/api/tts",
-  timeoutMs = HTTP_TTS_TIMEOUT_MS,
-  maxAudioBytes = MAX_AUDIO_BYTES
-} = {}) {
+function createTtsClient({ fetchImpl, timeoutMs = HTTP_TTS_TIMEOUT_MS, buildRequest, readResult }) {
   if (typeof fetchImpl !== "function") throw new TypeError("A fetch implementation is required");
   const activeControllers = /* @__PURE__ */ new Set();
   let disposed = false;
   return {
-    async synthesize(input, { signal } = {}) {
+    async synthesize(input, options = {}) {
       if (disposed) throw serviceError("TTS client is disposed", { code: "SERVICE_DISPOSED" });
-      const request = validateSynthesisInput(input);
-      const requestController = makeRequestController(signal, timeoutMs, activeControllers);
+      const { endpoint, headers, body } = buildRequest(validateSynthesisInput(input), options);
+      const requestController = makeRequestController(options.signal, timeoutMs, activeControllers);
       try {
         const response = await fetchImpl(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "audio/wav" },
-          body: JSON.stringify(request),
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify(body),
           signal: requestController.signal
         });
         if (!response.ok) await throwForResponse(response, "TTS");
@@ -1926,13 +1928,7 @@ function createHttpTtsClient({
         if (contentType && contentType !== "audio/wav" && contentType !== "audio/x-wav" && contentType !== "application/octet-stream") {
           throw serviceError("TTS service returned a non-WAV response", { code: "INVALID_TTS_AUDIO" });
         }
-        const durationSeconds = Number(response.headers?.get?.("x-audio-duration"));
-        const sampleRate = Number(response.headers?.get?.("x-audio-sample-rate"));
-        const channels = Number(response.headers?.get?.("x-audio-channels"));
-        validateSpeechMetadata(durationSeconds, sampleRate, channels);
-        const audio = await readBoundedBytes(response, maxAudioBytes);
-        validateWav(audio, sampleRate, channels);
-        return { audio, durationSeconds, sampleRate, channels, voice: "custom_voice" };
+        return { ...await readResult(response), voice: "custom_voice" };
       } finally {
         requestController.dispose();
       }
@@ -1943,6 +1939,70 @@ function createHttpTtsClient({
       for (const controller of activeControllers) controller.abort(serviceError("TTS client is disposed", { code: "SERVICE_DISPOSED" }));
     }
   };
+}
+function createHttpTtsClient({
+  fetchImpl = globalThis.fetch,
+  endpoint = "/api/tts",
+  timeoutMs = HTTP_TTS_TIMEOUT_MS,
+  maxAudioBytes = MAX_AUDIO_BYTES
+} = {}) {
+  return createTtsClient({
+    fetchImpl,
+    timeoutMs,
+    buildRequest: (body) => ({ endpoint, headers: { Accept: "audio/wav" }, body }),
+    async readResult(response) {
+      const durationSeconds = Number(response.headers?.get?.("x-audio-duration"));
+      const sampleRate = Number(response.headers?.get?.("x-audio-sample-rate"));
+      const channels = Number(response.headers?.get?.("x-audio-channels"));
+      validateSpeechMetadata(durationSeconds, sampleRate, channels);
+      const audio = await readBoundedBytes(response, maxAudioBytes);
+      validateWav(audio, sampleRate, channels);
+      return { audio, durationSeconds, sampleRate, channels };
+    }
+  });
+}
+function normalizeGatewayUrl(gatewayUrl) {
+  if (typeof gatewayUrl !== "string" || gatewayUrl.trim().length === 0 || gatewayUrl.length > 2048) {
+    throw new TypeError("Electron chat requires a configured gatewayUrl");
+  }
+  const rawUrl = gatewayUrl.trim().replace(/^ws:/i, "http:").replace(/^wss:/i, "https:");
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch (cause) {
+    throw serviceError("Invalid Hermes gateway URL", { code: "INVALID_GATEWAY_URL", cause });
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw serviceError("Invalid Hermes gateway URL", { code: "INVALID_GATEWAY_URL" });
+  }
+  let base = url.toString().replace(/\/+$/, "");
+  if (base.endsWith("/v1/chat/completions")) return base;
+  return `${base}/v1/chat/completions`;
+}
+async function serializeChatResponse(response) {
+  const body = response.body === null ? null : new TextDecoder().decode(await readBoundedBytes(response, MAX_CHAT_BYTES));
+  return { body, status: response.status, statusText: response.statusText };
+}
+function createChatRequest({ messages, model } = {}, sessionId) {
+  if (!Array.isArray(messages)) throw new TypeError("Chat messages must be an array");
+  const body = { messages };
+  if (model !== void 0) body.model = model;
+  const headers = { "Content-Type": "application/json", Accept: "application/json" };
+  if (typeof sessionId === "string" && sessionId.length > 0 && sessionId.length <= 128) {
+    headers["X-Hermes-Session-Id"] = sessionId;
+  }
+  return { body, headers };
+}
+function fetchHermesChat(input, { gatewayUrl, token, signal, sessionId }, fetchImpl, redirect) {
+  const { body, headers } = createChatRequest(input, sessionId);
+  if (typeof token === "string" && token.length > 0) headers.Authorization = `Bearer ${token}`;
+  return fetchImpl(normalizeGatewayUrl(gatewayUrl), {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal,
+    redirect
+  });
 }
 const DEFAULT_TIMEOUT_MS = 45e4;
 function isLoopbackAddress(hostname) {
@@ -2432,6 +2492,24 @@ class MusicBeatService {
     return status;
   }
 }
+const softwareGl = process.env.HIKARI_SOFTWARE_GL;
+let useSoftwareGl = softwareGl === "1";
+let renderingReason = useSoftwareGl ? "HIKARI_SOFTWARE_GL=1" : softwareGl === "0" ? "auto fallback disabled by HIKARI_SOFTWARE_GL=0" : "platform default";
+if (softwareGl !== "0" && softwareGl !== "1" && process.platform === "linux") {
+  try {
+    useSoftwareGl = !readdirSync("/dev/dri").some((name) => /^renderD\d+$/.test(name));
+    renderingReason = useSoftwareGl ? "no /dev/dri render node" : "/dev/dri render node present";
+  } catch (error) {
+    useSoftwareGl = error.code === "ENOENT";
+    renderingReason = useSoftwareGl ? "no /dev/dri directory" : `GPU probe failed (${error.code})`;
+  }
+}
+if (useSoftwareGl) {
+  app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  app.commandLine.appendSwitch("use-angle", "swiftshader");
+  app.commandLine.appendSwitch("enable-unsafe-swiftshader");
+}
+console.info(`[gpu] ${useSoftwareGl ? "Software rendering (SwiftShader)" : "Default GPU rendering"}: ${renderingReason}`);
 const __filename$1 = fileURLToPath$1(import.meta.url);
 const __dirname$1 = path$1.dirname(__filename$1);
 const isDev = process.env.NODE_ENV === "development" || !existsSync$1(path$1.join(__dirname$1, "../dist/index.html"));
@@ -2618,6 +2696,36 @@ function getMusicBeatService() {
 function isMainRenderer(event) {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 }
+const hermesRequests = /* @__PURE__ */ new Map();
+ipcMain.handle("hermes:chat", async (event, id, body, { gatewayUrl, token, sessionId } = {}) => {
+  if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame || typeof id !== "string" || id.length !== 36 || hermesRequests.has(id)) {
+    throw new TypeError("Invalid Hermes chat request");
+  }
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18e4)]);
+  hermesRequests.set(id, controller);
+  const cancel = () => controller.abort();
+  event.sender.once("destroyed", cancel);
+  try {
+    const response = await fetchHermesChat(body, { gatewayUrl, token, sessionId, signal }, fetch, "error");
+    return await serializeChatResponse(response);
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (error.message !== "fetch failed") throw error;
+    const detail = error.cause?.code || error.cause?.message;
+    const destination = new URL(gatewayUrl.trim().replace(/^ws/i, "http")).origin;
+    throw new Error(`Could not connect to Hermes at ${destination}${detail ? ` (${detail})` : ""}`, { cause: error });
+  } finally {
+    controller.abort();
+    event.sender.removeListener("destroyed", cancel);
+    hermesRequests.delete(id);
+  }
+});
+ipcMain.on("hermes:cancel-chat", (event, id) => {
+  if (isMainRenderer(event) && event.senderFrame === event.sender.mainFrame) {
+    hermesRequests.get(id)?.abort();
+  }
+});
 function createAwarenessService() {
   if (awarenessService) return awarenessService;
   awarenessService = new DesktopAwarenessService({

@@ -1,3 +1,4 @@
+import { createTouchPolicy } from '../electron/reaction-policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -11,7 +12,7 @@ test('an ignored touch does not change expression, status, messaging controls or
   let pending = true;
   const calls = [];
   const context = vm.createContext({
-    currentVrm: {}, lastTouchTime: 0, TOUCH_DEBOUNCE_MS: 200, isSitAnimationActive: true,
+    touchPolicy: createTouchPolicy(), currentVrm: {}, lastTouchTime: 0, TOUCH_DEBOUNCE_MS: 200, isSitAnimationActive: true,
     statusDiv: { textContent: 'Speaking' },
     window: {
       isAgentInteractionPending: () => pending,
@@ -32,5 +33,5 @@ test('an ignored touch does not change expression, status, messaging controls or
   assert.equal(context.isSitAnimationActive, true);
   pending = false;
   await context.handleTouchEvent({});
-  assert.deepEqual(calls, ['interaction', 'expression', 'disable', 'thinking', 'User touched your head']);
+  assert.deepEqual(calls, ['interaction', 'expression', 'disable', 'thinking', 'User touched your head. First touch in a while.']);
 });

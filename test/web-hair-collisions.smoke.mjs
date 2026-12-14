@@ -21,7 +21,7 @@ assert.notEqual(instrumented, original, 'The temporary test bundle must expose t
 writeFileSync(bundle, instrumented);
 const errors = [];
 const server = createHikariServer({ port: 0, webRoot, token: 'test-only',
-    probeOpenClaw: async () => true, probeTts: async () => false,
+    probeHermes: async () => true, probeTts: async () => false,
     fetch: async () => Response.json({ choices: [{ message: { content: '{"reply":false}' } }] }),
 });
 let window;
@@ -96,7 +96,7 @@ try {
         };
     })()`);
     const results = [];
-    for (const [file, fraction] of [['idle_loop.vrma', 0.35], ['idle_stretch.vrma', 0.45], ['idle_airplane.vrma', 0.4], ['idle_sport.vrma', 0.55], ['idle_look.vrma', 0.5]]) {
+    for (const [file, fraction] of [['idle_loop.vrma', 0.35], ['idle_stretch.vrma', 0.45], ['react_volunteer.vrma', 0.4], ['idle_pantograph.vrma', 0.55], ['idle_look.vrma', 0.5]]) {
         // Keep random idles disabled, but explicitly allow this test's clip.
         await evaluate(`animationSettings[${JSON.stringify(file.replace('.vrma', ''))}] = true;
             window.startSmoothTransition(window.getVRMAAnimationUrl(${JSON.stringify(file)}), { loopMode: 2201, transitionTime: 0 }).then(action => {

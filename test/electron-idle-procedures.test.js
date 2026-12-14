@@ -1,3 +1,4 @@
+import {motions,option as motionOption,simple,pickIdleFace,idleWeight} from '../electron/motion-options.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -10,7 +11,7 @@ const section = (from, to) => source.slice(source.indexOf(from), source.indexOf(
 function harness(file, { enabled = true, x = 100 } = {}) {
   const clips = [], positions = [], waits = [], events = [];
   let elapsed = 0;
-  const context = vm.createContext({
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
     currentVrm: { scene: { rotation: { y: 0.2 } }, humanoid: { resetNormalizedPose() {} } },
     currentAction: null, currentMixer: { uncacheAction() {} },
     isPlayingSequence: false, isPlayingWalkSequence: false, isWindowDragging: false,
@@ -44,14 +45,14 @@ function harness(file, { enabled = true, x = 100 } = {}) {
     setTimeout: (callback, delay) => { waits.push(delay); callback(); return 1; }, clearTimeout() {},
     startSmoothTransition: async (url, options) => {
       const action = { stop() {}, getClip: () => ({}), setEffectiveTimeScale(value) { this.timeScale = value; } };
-      clips.push({ url, options, action }); return action;
+      context.currentAction = action; clips.push({ url, options, action }); return action;
     },
     waitForActionEnd: async () => events.push('clip-finished'),
     loadIdleLoop: async () => { events.push('idle-loop'); return true; },
     scheduleRandomIdle: () => events.push('schedule-idle'),
   });
   vm.runInContext(section('    async function runElectronWalkSequence(', '    async function startAutomaticSequence('), context);
-  vm.runInContext(section('    async function playRandomIdle()', '    // ANIMATION DROPDOWN HANDLING'), context);
+  vm.runInContext(section('    async function playRandomIdle(', '    // ANIMATION DROPDOWN HANDLING'), context);
   vm.runInContext(section('    function setupAnimationDropdown()', '    // INITIALIZATION') + '\nsetupAnimationDropdown();', context);
   return { context, clips, positions, waits, events };
 }
@@ -72,7 +73,7 @@ for (const manual of [false, true]) {
     test(`${entry} walks from x=${x}, turns back, and returns to idle`, async () => {
       const h = harness('idle_walk.vrma', { x });
       await (manual ? h.context.animationSelect.change() : h.context.playRandomIdle());
-      assert.equal(h.clips.length, 3, 'play walking across both turns and the walking leg');
+      assert.equal(h.clips.length, 1, 'keep a single walking clip across both turns and the walking leg');
       assert.ok(h.clips.every(clip => clip.url === 'VRMA/idle_walk.vrma' && clip.options.loopMode === 2201 && clip.action.timeScale === 0.5));
       assert.deepEqual(h.positions.at(-1), { x: x < 660 ? x + 600 : x - 600, y: 50 });
       assert.ok(Math.abs(h.context.currentVrm.scene.rotation.y - 0.2) < 1e-10);
