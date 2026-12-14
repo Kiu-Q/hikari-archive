@@ -1,7 +1,21 @@
+import { profiles, desktopProfile } from '../shared/voice-profiles.js';
+import { runPhone } from './telegram-renderer.js';
+import { phonePose } from './phone-pose.js';
+const pose = phonePose();
+let phoneActive=false, desktopVisible=true;
+const coreApi=window.electronAPI?.core;
+// A profile saved by the native multi-voice settings panel is a deliberate
+// choice. Older single-provider installs can still opt back into manual mode.
+if (coreApi && !localStorage.getItem('hikari_desktop_profile') && (localStorage.getItem('hikari_tts_profile') || ['codex','hermes'].includes(localStorage.getItem('hikari_provider')))) {
+    const saved=localStorage.getItem('hikari_provider');
+    if (['codex','hermes'].includes(saved) || (saved==='omlx' && ['native','irodori','custom'].includes(localStorage.getItem('hikari_tts_profile')))) localStorage.setItem('hikari_desktop_profile',saved);
+}
 import {motions, option as motionOption, mountOptions, simple, pickIdleFace, idleWeight} from './motion-options.js';
 import {alignFloor} from '../shared/canvas-floor.js';
 import {restoreTail,floorTail,swayTail} from '../shared/tail-floor.js';
 import { createTouchPolicy } from './reaction-policy.js';
+import { companionMessages, DEFAULT_PERSONA, firstPhrase, rememberTurn, routeMessage } from './companion.js';
+import { DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL } from '../shared/direct-chat.js';
 /**
  * Hikari Electron App - Merged Application
  * Contains all application logic with namespace modules
@@ -89,6 +103,7 @@ function noteDirectHikariInteraction() {
  * @param {string} message - The message to send to the agent
  */
 async function sendEventToAgent(eventType, message, options = {}) {
+    if (phoneActive || !desktopVisible) return false;
     if (eventType === 'window_drag' && window.isAgentInteractionPending()) {
         logger.info('event', 'Skipping window_drag event - agent interaction pending');
         return false;
@@ -103,7 +118,7 @@ async function sendEventToAgent(eventType, message, options = {}) {
 // Expose on window so it's accessible from within module IIFEs
 window.sendEventToAgent = sendEventToAgent;
 window.isAgentInteractionPending = () => Boolean(
-    isAgentRequestInProgress || agentRequestQueue.length ||
+    phoneActive || isAgentRequestInProgress || agentRequestQueue.length ||
     window._directAgentRequestPending || window._directAgentRequestsQueued
 );
 
@@ -277,7 +292,8 @@ const CoreModule = (() => {
             alpha: true 
         });
         renderer.setSize(window.innerWidth, getSceneHeight());
-        renderer.setPixelRatio(window.electronAPI ? window.devicePixelRatio : Math.min(window.devicePixelRatio, 1.5));
+        // Bound the transparent framebuffer on Retina and high-DPI displays.
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         document.body.appendChild(renderer.domElement);
@@ -1058,7 +1074,29 @@ const CoreModule = (() => {
     // ============================================================
     // GLTF LOADER
     // ============================================================
-    const loader = new GLTFLoader();
+    // Reuse parsed assets and model-specific tracks across gestures and idle returns.
+    class AvatarLoader extends GLTFLoader {
+        animations = new Map();
+        loadAsync(url, onProgress) {
+            if (!VRMA_FILE_NAMES.includes(getVRMAFileName(url))) return super.loadAsync(url, onProgress);
+            if (!this.animations.has(url)) {
+                const pending = super.loadAsync(url, onProgress).catch(error => {
+                    this.animations.delete(url);
+                    throw error;
+                });
+                this.animations.set(url, pending);
+            }
+            return this.animations.get(url);
+        }
+    }
+    const loader = new AvatarLoader();
+    const animationClips = new WeakMap();
+    function createVRMAnimationClip(data, vrm) {
+        if (!animationClips.has(vrm)) animationClips.set(vrm, new WeakMap());
+        const clips = animationClips.get(vrm);
+        if (!clips.has(data)) clips.set(data, bindAnimation(data, vrm));
+        return clips.get(data);
+    }
     loader.crossOrigin = 'anonymous';
     loader.register((parser) => new VRMLoaderPlugin(parser));
     loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
@@ -2049,6 +2087,7 @@ const CoreModule = (() => {
         nextAction.setEffectiveWeight(1);
         nextAction.setEffectiveTimeScale(1);
         nextAction.reset();
+        nextAction.paused = false;
         // These short clips start at the standing pose and contain their own easing.
         nextAction.time = targetClip.isGesture ? 0 : startOffset;
         nextAction.play();
@@ -2059,7 +2098,7 @@ const CoreModule = (() => {
             
             const prev = currentAction;
             setTimeout(() => {
-                prev.stop();
+                if (currentAction !== prev) prev.stop();
             }, transitionTime * 1000);
         }
 
@@ -2503,10 +2542,12 @@ const CoreModule = (() => {
         }
     }
 
+    window.hikariMotionBusy = () => isPlayingWalkSequence || isPlayingSequence || isSitAnimationActive || isTransitioning;
     function animate() {
         requestAnimationFrame(animate);
 
         const deltaTime = clock.getDelta();
+        if (!desktopVisible) return;
         restoreReactiveHead();
         musicSway.restore();
         const musicMotion = getMusicMotionOptions(deltaTime);
@@ -2568,6 +2609,7 @@ const CoreModule = (() => {
             }
 
             restoreTail(currentVrm);
+            pose(currentVrm,phoneActive);
             currentVrm.update(deltaTime);
             const clip = currentAction?.getClip();
             const target = idleClips.has(clip) ? 1 : 0;
@@ -3344,7 +3386,19 @@ ${availableAnimationList()}
 ${RESPONSE_INSTRUCTIONS}
 「text」は日本語の台詞だけ。広東語の単語も必ず日本語に訳す。功課→宿題、布甸→プリン、舉手→手を挙げる、蛋糕→ケーキ、小光→ヒカリ。広東語は翻訳欄だけに書く。`;
 
-    let conversationHistory = [];
+    let webProvider;
+    function desktopProvider() {
+      return desktopProfile(localStorage).provider;
+    }
+
+    async function chatProvider() {
+      if (window.electronAPI) return desktopProvider();
+      if (!webProvider) {
+        webProvider = services.getHealth().then(health => health.direct || 'hermes')
+          .catch(error => { webProvider = null; throw error; });
+      }
+      return webProvider;
+    }
     let initialGreetingRequest = null;
     let initialGreetingPresentation = Promise.resolve();
     let initialGreetingStarted = false;
@@ -3357,31 +3411,75 @@ ${RESPONSE_INSTRUCTIONS}
     const replyTimings = createReplyTimingRecorder({ storage: localStorage, log: record => logger.info('reply-timing', record) });
     window.hikariReplyTimings = { getRecords: replyTimings.getRecords, exportJSON: replyTimings.exportJSON, clear: replyTimings.clear };
 
+    function speechSpeed() {
+      const saved = Number.parseFloat(localStorage.getItem('electron_speaking_speed'));
+      const speed = window.lipSyncSystem?.getSpeakingSpeed?.() ?? (Number.isFinite(saved) ? saved : 1);
+      return Math.max(0.5, Math.min(2, speed));
+    }
+
+    function prepareSegments(text, timing, speed, chunk = 0) {
+      return prepareSpeechSegments(async (input, options) => {
+        const index = chunk++;
+        const end = timing?.span('audio_render', index);
+        if (index === 0) timing?.mark('first_audio_render_started');
+        try {
+          const audio = await synthesizeSpeech(input, options);
+          end?.('ready');
+          if (index === 0) timing?.mark('first_audio_ready');
+          return audio;
+        } catch (error) {
+          end?.(error?.name === 'AbortError' ? 'cancelled' : 'failed');
+          throw error;
+        }
+      }, text, speed);
+    }
+
     function prepareCommandSpeech(command) {
-      const japaneseText = normalizeJapaneseText(command.text);
-      if (!japaneseText) return null;
+      const text = normalizeJapaneseText(command.text);
+      if (!text) return null;
       if (!preparedCommands.has(command)) {
-        const savedSpeed = Number.parseFloat(localStorage.getItem('electron_speaking_speed'));
-        const speed = window.lipSyncSystem?.getSpeakingSpeed?.() ?? (Number.isFinite(savedSpeed) ? savedSpeed : 1);
-        const timing = commandTimings.get(command);
-        let chunk = 0;
-        preparedCommands.set(command, prepareSpeechSegments(
-          async (input, options) => {
-            const index = chunk++;
-            const end = timing?.span('audio_render', index);
-            if (index === 0) timing?.mark('first_audio_render_started');
-            try {
-              const audio = await synthesizeSpeech(input, options);
-              end?.('ready');
-              if (index === 0) timing?.mark('first_audio_ready');
-              return audio;
-            } catch (error) { end?.(error?.name === 'AbortError' ? 'cancelled' : 'failed'); throw error; }
-          },
-          japaneseText, Math.max(0.5, Math.min(2, speed))
-        ));
+        preparedCommands.set(command, prepareSegments(text, commandTimings.get(command), speechSpeed()));
       }
       return preparedCommands.get(command);
     }
+
+    async function requestDirect(turn, options, provider, onPhrase) {
+      const kind = options.requestType || 'conversation';
+      const cloud = provider === 'codex';
+      const messages = companionMessages(localStorage, SYSTEM_INSTRUCTIONS(), turn, kind,
+        cloud && kind !== 'awareness' ? '' : worldStateStore.serializeForAgent());
+      const timing = replyTimings.begin(kind, provider);
+      const end = timing.span('agent_http', 0);
+      let prefix = '';
+      let prepared = false;
+      try {
+        const result = await services.directChat(messages, {
+          provider,
+          url: cloud ? undefined : localStorage.getItem('omlx_url'),
+          token: cloud ? undefined : localStorage.getItem('omlx_token'),
+          model: localStorage.getItem(cloud ? 'codex_model' : 'omlx_model'),
+          signal: options.signal,
+          onDelta(delta) {
+            timing.mark('first_content');
+            if (!onPhrase || prepared || prefix.length > 4096) return;
+            prefix += delta;
+            const phrase = firstPhrase(prefix);
+            if (phrase) {
+              prepared = true;
+              onPhrase(phrase, timing);
+            }
+          },
+        });
+        end('received');
+        timing.responseReady(result.content, result.usage);
+        return result.content;
+      } catch (error) {
+        end('failed');
+        timing.finish(error?.name === 'AbortError' ? 'cancelled' : 'http_failed');
+        throw error;
+      }
+    }
+
     let agentResponseQueue = Promise.resolve();
 
     const HIKARI_SESSION_KEY = 'hikari_session_id';
@@ -3405,11 +3503,15 @@ ${RESPONSE_INSTRUCTIONS}
     }
 
     async function requestAgentReply(messages, options = {}) {
+      let provider = options.provider || (window.electronAPI ? desktopProvider() : await chatProvider());
+      if (provider === 'omlx' || provider === 'codex') {
+        return requestDirect(messages[0], options, provider, options.onPhrase);
+      }
       const baseUrl = getHttpBaseUrl();
       const token = localStorage.getItem('Hermes_token') || CONFIG.token;
-      const sessionId = options.sessionId || getHikariSessionId();
-      const includeSystemPrompt = !isHikariSessionPrompted(sessionId);
-      const environmentContext = worldStateStore.serializeForAgent();
+      const sessionId = provider === 'agent' ? 'hikari-tasks' : options.sessionId || getHikariSessionId();
+      const includeSystemPrompt = provider === 'agent' || !isHikariSessionPrompted(sessionId);
+      const environmentContext = provider === 'agent' ? '' : worldStateStore.serializeForAgent();
       const messagesToSend = [
         ...(includeSystemPrompt ? [{ role: 'system', content: SYSTEM_INSTRUCTIONS() }] : []),
         ...(environmentContext ? [{ role: 'system', content: environmentContext }] : []),
@@ -3417,7 +3519,7 @@ ${RESPONSE_INSTRUCTIONS}
       ];
       const url = window.electronAPI ? `${baseUrl}/v1/chat/completions` : '/api/chat';
       logger.info('http', 'Sending agent request to:', url, `sessionId=${sessionId}`);
-      const timing = replyTimings.begin(options.requestType || 'conversation');
+      const timing = replyTimings.begin(options.requestType || 'conversation', 'hermes');
       try {
         const endHttp = timing.span('agent_http', 0);
         let response;
@@ -3428,13 +3530,13 @@ ${RESPONSE_INSTRUCTIONS}
           }, { gatewayUrl: baseUrl, token, signal: options.signal, sessionId });
           if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
           timing.mark('http_1_headers_received');
-          if (includeSystemPrompt) markHikariSessionPrompted(sessionId);
+          if (includeSystemPrompt && provider !== 'agent') markHikariSessionPrompted(sessionId);
           data = await response.json();
           endHttp('received');
         } catch (error) { endHttp(error?.name === 'AbortError' ? 'cancelled' : 'failed'); throw error; }
         const reply = data.choices?.[0]?.message?.content;
         if (!reply) throw new Error('No content in HTTP response');
-        timing.responseReady(reply);
+        timing.responseReady(reply, data.usage);
         return reply;
       } catch (error) {
         timing.finish(error?.name === 'AbortError' ? 'cancelled' : 'http_failed');
@@ -3442,32 +3544,51 @@ ${RESPONSE_INSTRUCTIONS}
       }
     }
 
-    async function sendAgentViaHttp(message, addToHistory = true, options = {}) {
-      if (addToHistory) {
-        conversationHistory.push({ role: 'user', content: options.attachment ? `${message}\n[${window.electronAPI ? 'Screenshot' : 'Image'} attached to this turn.]` : message });
-        // Keep browser-side conversation history bounded.
-        if (!window.electronAPI) {
-          let characters = conversationHistory.reduce((sum, item) => sum + item.content.length, 0);
-          while (conversationHistory.length > 1 && (conversationHistory.length > 60 || characters > 60000)) {
-            characters -= conversationHistory.shift().content.length;
+    async function sendAgentViaHttp(message, options) {
+      const route = routeMessage(message, options.requestType, await chatProvider());
+      if (route.provider === 'agent') {
+        const status = document.getElementById('status');
+        if (status) status.textContent = 'Hermes is working…';
+      }
+      let preview;
+      const onPhrase = options.requestType === 'conversation' ? (phrase, timing) => {
+        const speed = speechSpeed();
+        preview = { phrase, speed, audio: prepareSegments(phrase, timing, speed) };
+      } : undefined;
+      try {
+        const content = options.attachment ? screenshotMessageContent(route.message, options.attachment) : route.message;
+        const reply = await requestAgentReply([{ role: 'user', content }], { ...options, provider: route.provider, onPhrase });
+        const command = parseAgentResponse(reply, options.requestType === 'conversation' ? route.message : '');
+        if (!command) return null;
+        if (preview && preview.speed === speechSpeed()) {
+          const parts = splitSpeechSegments(command.text);
+          if (parts[0] === preview.phrase && preview.audio.length === 1) {
+            const remaining = prepareSegments(parts.slice(1).join('\n'), commandTimings.get(command), preview.speed, 1);
+            preparedCommands.set(command, [...preview.audio, ...remaining]);
+            preview = null;
           }
         }
+        if (options.requestType === 'conversation' && ['omlx', 'codex'].includes(route.provider)) {
+          try {
+            rememberTurn(localStorage, route.message, command.text, Boolean(options.attachment));
+            for (const [id, key] of [['hikariMemories', 'hikari_memories'], ['hikariRelationship', 'hikari_relationship']]) {
+              const field = document.getElementById(id);
+              if (field && field.value === field.defaultValue) {
+                field.defaultValue = field.value = localStorage.getItem(key) || '';
+              }
+            }
+          }
+          catch (error) { logger.warn('memory', 'Could not save conversation', error); }
+        }
+        return command;
+      } finally {
+        if (preview) cancelSpeechPreparations(preview.audio);
       }
-      const replyText = await requestAgentReply([
-        { role: 'user', content: options.attachment ? screenshotMessageContent(message, options.attachment) : message }
-      ], options);
-
-      const command = parseAgentResponse(replyText, options.requestType === 'conversation' ? message : '');
-      if (addToHistory && command) {
-        conversationHistory.push({ role: 'assistant', content: command.text });
-      }
-      return command;
     }
 
     function prepareInitialGreeting() {
       if (initialGreetingRequest) return initialGreetingRequest;
 
-      conversationHistory = [];
       initialGreetingRequest = (async () => {
         // Desktop context is optional: allow a short window for the existing
         // awareness service to identify the foreground app and media state,
@@ -3584,7 +3705,7 @@ Use the shared response protocol for this greeting.`;
       setTimeout(() => { if (typeof updateHikariState === 'function') updateHikariState({ directInteraction: false }); }, 350);
       try {
         // Use the same response contract as greetings, touch, and event replies.
-        const parsedResponse = await sendAgentViaHttp(message, true, options);
+        const parsedResponse = await sendAgentViaHttp(message, options);
 
         // Add user message to local history — but filter out system-generated touch messages
         if (window.addLocalHistoryMessage) {
@@ -3753,6 +3874,7 @@ Use the shared response protocol for this greeting.`;
     let commandQueue = Promise.resolve();
 
     function executeAgentCommand(command, options = {}) {
+      if (phoneActive || !desktopVisible) return Promise.resolve(false);
       prepareCommandSpeech(command);
       const timing = commandTimings.get(command);
       const endQueue = timing?.span('command_queue');
@@ -3760,7 +3882,7 @@ Use the shared response protocol for this greeting.`;
         .catch((error) => logger.error('http', 'Previous command failed:', error))
         .then(() => {
           endQueue?.();
-          if (options.shouldPresent?.() === false) return false;
+          if (phoneActive || !desktopVisible || options.shouldPresent?.() === false) return false;
           timing?.mark('command_started');
           return executeAgentCommandNow(command, options);
         })
@@ -3958,6 +4080,36 @@ Use the shared response protocol for this greeting.`;
     }
 
     return {
+      startPhone(api) {
+        return runPhone({
+          api, storage:localStorage, chat:(messages,options)=>services.directChat(messages,options),
+          task:message=>requestAgentReply([{role:'user',content:message}],{provider:'agent'}),
+          enqueue:work=>{
+            const result=agentResponseQueue.catch(()=>{}).then(()=>initialGreetingPresentation).then(()=>commandQueue.catch(()=>{})).then(work);
+            agentResponseQueue=result.catch(()=>{});
+            return result;
+          },
+          busy:()=>Boolean(window._directAgentRequestsQueued || window._directAgentRequestPending || isAgentRequestInProgress ||
+              window._agentRequestPending || window.lipSyncSystem?.isTalking?.() || (desktopVisible && window.hikariMotionBusy?.())),
+          setPhone:active=>{
+            phoneActive=active;
+            if (active) {
+              awarenessController?.onUserMessageStarted();
+              window.lipSyncSystem?.stopSpeaking?.();
+            } else {
+              awarenessController?.onUserMessageFinished();
+            }
+          },
+          history:(user,reply)=>{
+            if (user) window.addLocalHistoryMessage?.('user',user);
+            window.addLocalHistoryMessage?.('agent',reply);
+            for (const [id,key] of [['hikariMemories','hikari_memories'],['hikariRelationship','hikari_relationship']]) {
+              const field=document.getElementById(id);
+              if (field && field.value===field.defaultValue) field.value=field.defaultValue=localStorage.getItem(key)||'';
+            }
+          }
+        });
+      },
       sendAgentMessage,
       sendAgentMessageRaw,
       prepareInitialGreeting,
@@ -4768,7 +4920,7 @@ logger.info('electron', 'Setting up UI event listeners');
                     if (composerStatus) composerStatus.textContent = 'Sending…';
                     const statusDiv = document.getElementById('status');
                     if (statusDiv) {
-                        statusDiv.textContent = 'Waiting for Hermes reply...';
+                        statusDiv.textContent = 'Waiting for Hikari…';
                     }
                     
                     // Disable messaging controls and set to thinking state
@@ -4793,7 +4945,7 @@ logger.info('electron', 'Setting up UI event listeners');
                                 const status = document.getElementById('screenshotStatus');
                                 if (status) status.textContent = error.message;
                             });
-                        logger.info('electron', 'Sent user message to Hermes via HTTP API');
+                        logger.info('electron', 'Sent message to Hikari');
                     }
                 }
             }
@@ -5061,7 +5213,17 @@ function setupWebSocketUrlInput() {
     
     const wsUrlInput = document.getElementById('websocketUrlInput');
     const tokenInput = document.getElementById('tokenInput');
-    const ttsFields = [
+    const provider = document.getElementById('chatProvider');
+    const login = document.getElementById('codexLogin');
+    const authStatus = document.getElementById('codexStatus');
+    const connectionFields = [
+        ['omlx_url', document.getElementById('omlxUrl')],
+        ['omlx_token', document.getElementById('omlxToken')],
+        ['omlx_model', document.getElementById('omlxModel')],
+        ['codex_model', document.getElementById('codexModel')],
+        ['hikari_persona', document.getElementById('hikariPersona')],
+        ['hikari_memories', document.getElementById('hikariMemories')],
+        ['hikari_relationship', document.getElementById('hikariRelationship')],
         ['tts_url', document.getElementById('ttsUrlInput')],
         ['tts_token', document.getElementById('ttsTokenInput')],
         ['tts_model', document.getElementById('ttsModelInput')],
@@ -5077,12 +5239,56 @@ function setupWebSocketUrlInput() {
     if (tokenInput) {
         tokenInput.value = localStorage.getItem('Hermes_token') || '';
     }
-    for (const [key, input] of ttsFields) {
+    for (const [key, input] of connectionFields) {
         input.value = localStorage.getItem(key) || '';
+        if (input.tagName === 'TEXTAREA') input.defaultValue = input.value;
     }
     
+    document.getElementById('omlxUrl').placeholder = DEFAULT_CHAT_URL;
+    document.getElementById('omlxModel').placeholder = DEFAULT_CHAT_MODEL;
+    document.getElementById('hikariPersona').placeholder = DEFAULT_PERSONA;
+    provider.value = localStorage.getItem('hikari_desktop_profile') ||
+        (desktopProfile(localStorage).ttsModel === profiles.vrm.ttsModel ? 'vrm' : desktopProfile(localStorage).provider);
+    const ttsModelInput = document.getElementById('ttsModelInput');
+    let manualModel = ttsModelInput?.value || '';
+    async function checkAccount(signIn) {
+        if (login.disabled) return;
+        login.disabled = true;
+        authStatus.textContent = signIn ? 'Complete sign-in in your browser…' : 'Checking Codex…';
+        try {
+            const connected = await window.electronAPI.codexAccount(signIn);
+            authStatus.textContent = connected ? 'Signed in with ChatGPT' : 'Sign in to use Codex';
+            login.textContent = connected ? 'Check sign-in' : 'Sign in with ChatGPT';
+        } catch (error) {
+            authStatus.textContent = error.message;
+        } finally {
+            login.disabled = false;
+        }
+    }
+    function showProvider() {
+        const paired = provider.value === 'vrm';
+        if (ttsModelInput) {
+            if (paired && !ttsModelInput.readOnly) manualModel = ttsModelInput.value;
+            if (paired || ttsModelInput.readOnly) ttsModelInput.value = paired ? profiles.vrm.ttsModel : manualModel;
+            ttsModelInput.readOnly = paired;
+        }
+        document.getElementById('omlxFields').hidden = !paired && provider.value !== 'omlx';
+        document.getElementById('codexFields').hidden = provider.value !== 'codex';
+        document.getElementById('companionFields').hidden = provider.value === 'hermes';
+        if (provider.value === 'codex') void checkAccount(false);
+    }
+    provider.addEventListener('change', showProvider);
+    login.addEventListener('click', () => checkAccount(true));
+    showProvider();
+    document.getElementById('clearRecent').addEventListener('click', event => {
+        localStorage.removeItem('hikari_recent_turns');
+        event.currentTarget.textContent = 'Recent conversations cleared';
+    });
+
     if (saveConnectBtn) {
         saveConnectBtn.addEventListener('click', () => {
+            localStorage.setItem('hikari_desktop_profile', provider.value);
+            if (provider.value !== 'vrm') localStorage.setItem('hikari_provider', provider.value);
             // Save the gateway URL used by the HTTP chat API.
             const url = wsUrlInput ? wsUrlInput.value.trim() : '';
             if (url) {
@@ -5103,8 +5309,10 @@ function setupWebSocketUrlInput() {
                 logger.info('electron', 'Token cleared');
             }
             
-            for (const [key, input] of ttsFields) {
+            for (const [key, input] of connectionFields) {
+                if (key === 'tts_model' && input.readOnly) continue;
                 const value = input.value.trim();
+                if (input.tagName === 'TEXTAREA') input.defaultValue = input.value = value;
                 if (value) localStorage.setItem(key, value);
                 else localStorage.removeItem(key);
             }
@@ -5119,11 +5327,11 @@ function setupWebSocketUrlInput() {
         });
         
         const triggerSave = (e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && e.target?.tagName !== 'TEXTAREA') {
                 saveConnectBtn.click();
             }
         };
-        for (const input of [wsUrlInput, tokenInput, ...ttsFields.map(([, input]) => input)]) {
+        for (const input of [wsUrlInput, tokenInput, ...connectionFields.map(([, input]) => input)]) {
             input?.addEventListener('keypress', triggerSave);
         }
     } else {
@@ -5135,9 +5343,9 @@ function synthesizeSpeech(input, options) {
     if (!window.electronAPI) return services.synthesize(input, options);
     return services.synthesize(input, {
         ...options,
-        ttsUrl: localStorage.getItem('tts_url'),
+        ttsUrl: desktopProfile(localStorage).ttsUrl,
         ttsToken: localStorage.getItem('tts_token'),
-        ttsModel: localStorage.getItem('tts_model'),
+        ttsModel: desktopProfile(localStorage).ttsModel,
     });
 }
 
@@ -5186,6 +5394,42 @@ async function initElectronApp() {
     logger.info('electron', 'Initializing Hikari Electron App');
     
     try {
+        if (coreApi) {
+            const el=id=>document.getElementById(id);
+            const status=text=>{el('phoneStatus').textContent=text;};
+            coreApi.settings().then(config=>{
+                el('phoneEnable').checked=!!config.enabled;
+                el('phoneProactive').checked=!!config.proactive;
+                el('phoneOwner').value=config.owner || '';
+                status(config.enabled ? '已設定私人回覆' : '未啟用');
+            }).catch(()=>status('無法讀取加密設定'));
+            el('phoneSave').onclick=async()=>{
+                try {
+                    await coreApi.settings({owner:el('phoneOwner').value.trim(),key:el('phoneKey').value.trim(),
+                      enabled:el('phoneEnable').checked,proactive:el('phoneProactive').checked});
+                    el('phoneKey').value='';
+                    status('已儲存，請完整退出並重開 Hikari 以套用。');
+                } catch {status('請檢查數字 ID、Bot Token 及鑰匙圈。');}
+            };
+            let wake;
+            const ready=new Promise(resolve=>{wake=resolve;});
+            coreApi.onVisible(visible=>{
+                desktopVisible=visible;
+                if (visible) wake();
+                else window.lipSyncSystem?.stopSpeaking?.();
+            });
+            desktopVisible=await coreApi.visible();
+            if (!desktopVisible) {
+                if (localStorage.getItem('desktop_awareness_enabled')==='true') {
+                    void window.electronAPI.awareness.setEnabled(true).catch(()=>{});
+                }
+                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
+                await ready;
+                while (phoneActive) await new Promise(resolve=>setTimeout(resolve,150));
+            } else {
+                AgentApiModule.startPhone(coreApi).catch(()=>status('Telegram 未能連線，請檢查設定及 webhook。'));
+            }
+        }
         // Start the greeting HTTP request before the VRM download. The reply
         // is held for presentation until the renderer is ready.
         AgentApiModule.prepareInitialGreeting();
@@ -5241,13 +5485,14 @@ async function initElectronApp() {
             executeAgentCommand: AgentApiModule.executeAgentCommand,
             addHistoryMessage: HistoryModule.addLocalHistoryMessage,
             isAgentBusy: () => (
-                isAgentRequestInProgress ||
+                phoneActive || !desktopVisible || isAgentRequestInProgress ||
                 Boolean(window._agentRequestPending) ||
                 Boolean(window._directAgentRequestPending)
             ),
             isSpeaking: () => Boolean(window.lipSyncSystem?.isTalking?.()),
             reactionsEnabled: () => document.getElementById('environmentReactionsToggle')?.checked !== false,
             applyVisualReaction: (reaction, expression) => {
+                if (phoneActive || !desktopVisible) return;
                 if (!document.getElementById('environmentReactionsToggle')?.checked) return;
                 const expressionName = expression?.name || reaction;
                 updateHikariState({ semanticReaction: reaction, currentBehavior: `reaction:${reaction}` });
@@ -5404,6 +5649,7 @@ async function initElectronApp() {
             void voicePerception?.stop();
         }, { once: true });
         
+        document.documentElement.dataset.hikariReady='true';
         logger.info('electron', 'Hikari Electron App initialized successfully');
         
         // Random idle system is now started automatically by startAutomaticSequence()

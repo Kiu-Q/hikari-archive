@@ -1,3 +1,4 @@
+import { desktopProfile } from '../shared/voice-profiles.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -14,8 +15,9 @@ const voice = { audio: new Uint8Array([1]), durationSeconds: 1 };
 function harness({ synthesize = async () => voice, begin = async () => ({ sessionId: 'reply', voiceGain: 0.9 }), saved = {} } = {}) {
   const subtitles = [], audios = [], ended = [], requests = [];
   const context = vm.createContext({
+    desktopProfile,
     window: { electronAPI: { replyAudio: { begin, end: async id => ended.push(id) } } },
-    localStorage: { getItem: key => saved[key] ?? null },
+    localStorage: { getItem: key => key === 'hikari_desktop_profile' ? 'omlx' : saved[key] ?? null },
     services: { synthesize: (input, options) => { requests.push(input); return synthesize(input, options); } },
     createJapaneseSpeechPlayer: options => createJapaneseSpeechPlayer({ ...options,
       createContext: () => null,

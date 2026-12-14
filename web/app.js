@@ -57,9 +57,9 @@ async function refreshConnection() {
     checkingConnection = true;
     try {
         const health = await webServices.getHealth();
-        const available = health.hermes?.configured && health.hermes?.reachable;
+        const available = health.direct || (health.hermes?.configured && health.hermes?.reachable);
         connectionStatus.textContent = available
-            ? 'Connected to your computer'
+            ? 'Connected to your computer' + (health.direct === 'codex' ? ' · ChatGPT' : health.direct ? ' · oMLX' : '')
             : health.hermes?.configured ? 'Hermes is offline on your computer' : 'Set up Hermes on your computer';
         retryConnection.hidden = available;
         updateConnectionNotice(Boolean(available));

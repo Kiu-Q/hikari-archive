@@ -10,11 +10,12 @@ export function createReplyTimingRecorder({ now = () => performance.now(), stora
     records = records.slice(-limit);
     try { storage?.setItem('electron_reply_timings', JSON.stringify(records)); } catch { /* Logging still works when storage is full. */ }
   }
-  function begin(kind = 'conversation') {
+  function begin(kind = 'conversation', provider = 'hermes') {
     const origin = now();
     const id = `${Date.now()}-${++sequence}`;
     const marks = { http_sent: 0 }, spans = [];
     let status = 'requesting';
+    let tokens;
     const elapsed = () => now() - origin;
     const rounded = value => value == null ? null : Math.round(value * 10) / 10;
     function snapshot() {
@@ -25,14 +26,17 @@ export function createReplyTimingRecorder({ now = () => performance.now(), stora
       const firstAgent = httpSpans[0] ? duration(httpSpans[0]) : 0;
       const firstAudio = spans.find(item => item.stage === 'audio_render' && item.chunk === 0);
       const audio = firstAudio && stop != null ? duration(firstAudio) : null;
+      // A streamed first phrase can render while the HTTP request is active.
+      const overlap = audio == null ? 0 : httpSpans.reduce((sum, span) => sum + Math.max(0,
+        Math.min(stop, span.end ?? stop, firstAudio.end ?? stop) - Math.max(span.start, firstAudio.start)), 0);
       const spanDuration = stage => {
         const item = spans.find(span => span.stage === stage);
         return rounded(item?.end == null ? null : item.end - item.start);
       };
       const between = (start, end) => rounded(marks[start] == null || marks[end] == null ? null : marks[end] - marks[start]);
-      return { id, kind, startedAt: new Date(Number(id.split('-')[0])).toISOString(), status,
+      return { id, kind, provider, tokens, overlapMs: rounded(overlap), startedAt: new Date(Number(id.split('-')[0])).toISOString(), status,
         totalToSpeechMs: rounded(stop), agentReplyMs: rounded(agent),
-        audioRenderingMs: rounded(audio), otherWaitingMs: stop == null ? null : rounded(Math.max(0, stop - agent - (audio || 0))),
+        audioRenderingMs: rounded(audio), otherWaitingMs: stop == null ? null : rounded(Math.max(0, stop - agent - (audio || 0) + overlap)),
         firstAgentReplyMs: rounded(firstAgent), repairHttpMs: rounded(agent - firstAgent),
         httpAttempts: httpSpans.length,
         waitsMs: {
@@ -60,7 +64,13 @@ export function createReplyTimingRecorder({ now = () => performance.now(), stora
           if (status !== 'requesting') save(snapshot());
         };
       },
-      responseReady(reply) {
+      responseReady(reply, usage) {
+        if (usage) {
+          tokens = {};
+          for (const key of ['prompt_tokens', 'completion_tokens', 'cached_tokens']) {
+            if (Number.isSafeInteger(usage[key])) tokens[key] = usage[key];
+          }
+        }
         trace.mark('agent_ready'); status = 'response_received'; publish();
         const queue = pending.get(reply) || [];
         queue.push(trace); pending.set(reply, queue);

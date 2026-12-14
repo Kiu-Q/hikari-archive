@@ -1,5 +1,8 @@
+import { desktopProfile } from '../shared/voice-profiles.js';
 import {motions,option as motionOption,simple} from '../electron/motion-options.js';
 import { createGestureSelector } from '../electron/gesture-policy.js';
+import { companionMessages, firstPhrase, rememberTurn, routeMessage } from '../electron/companion.js';
+import { splitSpeechSegments } from '../electron/speech-segments.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -23,9 +26,9 @@ const moduleSource = source.slice(source.indexOf('const AgentApiModule ='), sour
 const eventSource = source.slice(source.indexOf('async function sendEventToAgent('), source.indexOf('// CORE MODULE -'));
 const synthesizeSource = source.slice(source.indexOf('function synthesizeSpeech('), source.indexOf('function setupTokenDialog()'));
 
-function harness(reply, speak = async () => {}, awareness = null, { browser = false, environmentContext = "" } = {}) {
+function harness(reply, speak = async () => {}, awareness = null, { browser = false, environmentContext = "", provider = "hermes", directChat } = {}) {
   const requests = [], history = [], events = [], syntheses = [], presentations = [];
-  const storage = new Map();
+  const storage = new Map([['hikari_provider', provider], ['hikari_desktop_profile', provider]]);
   const window = {
     location: { origin: 'http://hikari.test' },
     electronAPI: browser ? undefined : { awareness }, VRMA_ANIMATION_FILE_NAMES: ['wave_fast.vrma'],
@@ -50,19 +53,21 @@ function harness(reply, speak = async () => {}, awareness = null, { browser = fa
       : Array.isArray(reply) ? reply[Math.min(requests.length - 1, reply.length - 1)] : reply;
     return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
   } });
+  services.getHealth = async () => ({ direct: provider });
+  if (directChat) services.directChat = directChat;
   services.synthesize = async (input, options = {}) => {
     syntheses.push({ input, signal: options.signal });
     return { audio: new Uint8Array([1]), durationSeconds: 0.1, sampleRate: 24_000, channels: 1 };
   };
   const context = vm.createContext({motions,motionOption,simple,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
-    agentRequestQueue: [], isAgentRequestInProgress: false,
+    agentRequestQueue: [], isAgentRequestInProgress: false, desktopVisible: true, phoneActive: false, desktopProfile,
     window, motions, motionOption, simple, createGestureSelector, createReplyTimingRecorder, document: { getElementById: () => null },
     localStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key),
     },
-    testEnv: {},
+    testEnv: {}, companionMessages, firstPhrase, rememberTurn, routeMessage, splitSpeechSegments,
     RESPONSE_INSTRUCTIONS, normalizeDialogue, normalizeJapaneseText, prepareSpeechSegments, cancelSpeechPreparations,
     normalizeScreenshotAttachment, screenshotMessageContent,
     worldStateStore: { applyPatch() {}, serializeForAgent: () => environmentContext },
@@ -75,7 +80,7 @@ function harness(reply, speak = async () => {}, awareness = null, { browser = fa
   });
   const api = vm.runInContext(synthesizeSource + eventSource + moduleSource + '\nAgentApiModule;', context);
   window.sendAgentMessage = api.sendAgentMessage;
-  return { api, requests, history, events, syntheses, presentations, window };
+  return { api, requests, history, events, syntheses, presentations, window, storage };
 }
 
 for (const browser of [false, true]) {
@@ -573,4 +578,62 @@ test('the voice reads the Japanese name while the message keeps the Chinese name
   await h.api.sendAgentMessage('邊個呀？');
   assert.equal(h.syntheses[0].input.text, 'ヒカリだよ');
   assert.equal(h.history.at(-1).text, '係小光呀');
+});
+
+test('direct chat overlaps first phrase with generation, reuses it and isolates background reactions', async () => {
+  let finish;
+  const calls = [];
+  const h = harness(null, undefined, null, { provider: 'omlx', directChat(messages, options) {
+    calls.push({ messages, options });
+    if (calls.length > 1) return { content: '{"reply":false}' };
+    options.onDelta('{"text":"はい。つ');
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const sending = h.api.sendAgentMessage('hello');
+  await tick();
+  assert.deepEqual(h.syntheses.map(x => x.input.text), ['はい。']);
+  assert.equal(h.presentations.length, 0);
+  finish({ content: '{"text":"はい。つぎ！"}', usage: { prompt_tokens: 800 } });
+  assert.equal(await sending, true);
+  assert.deepEqual(h.syntheses.map(x => x.input.text), ['はい。', 'つぎ！']);
+  const record = h.window.hikariReplyTimings.getRecords().at(-1);
+  assert.equal(record.tokens.prompt_tokens, 800);
+  assert.ok(record.marks.first_audio_render_started <= record.marks.agent_ready);
+  await h.api.sendAgentMessageRaw('desktop', { requestType: 'awareness' });
+  assert.equal(calls[1].messages.length, 2);
+  await h.api.sendAgentMessage('next');
+  assert.equal(calls[2].messages[1].content, 'hello');
+  assert.equal(h.requests.length, 0);
+});
+
+test('Codex receives manual and awareness requests, Hermes uses a dedicated session', async () => {
+  const calls = [];
+  const h = harness('{"text":"できたよ。"}', undefined, null, {
+    provider: 'codex', environmentContext: 'PRIVATE WINDOW',
+    directChat(messages, { provider }) {
+      calls.push({ provider, messages });
+      return { content: '{"text":"おはよう。"}' };
+    },
+  });
+  await h.api.sendAgentMessage('hello');
+  assert.equal(calls[0].provider, 'codex');
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /PRIVATE WINDOW/);
+  await h.api.sendAgentMessageRaw('desktop', { requestType: 'awareness' });
+  assert.equal(calls[1].provider, 'codex');
+  assert.match(JSON.stringify(calls[1].messages), /PRIVATE WINDOW/);
+  assert.equal(await h.api.sendAgentMessage('/agent check my files'), true);
+  assert.equal(h.requests[0].headers['X-Hermes-Session-Id'], 'hikari-tasks');
+  assert.equal(h.requests[0].messages.at(-1).content, 'check my files');
+  assert.equal(h.requests.length, 1);
+});
+
+test('silent direct reply cancels speculative speech and saves no history', async () => {
+  const h = harness(null, undefined, null, { provider: 'omlx', directChat(messages, { onDelta }) {
+    onDelta('{"text":"はい。つ');
+    return { content: '{"text":"はい。つぎ","reply":false}' };
+  } });
+  assert.equal(await h.api.sendAgentMessage('hello'), false);
+  assert.ok(h.syntheses[0].signal.aborted);
+  assert.equal(h.presentations.length, 0);
+  assert.equal(h.storage.has('hikari_recent_turns'), false);
 });

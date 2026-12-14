@@ -716,7 +716,51 @@
 
             <section class="settings-pane" id="settingsPaneConnection" role="tabpanel"
                 data-settings-pane="connection" aria-labelledby="settingsTabConnection">
-                <h3 class="settings-section-title">Hermes gateway</h3>
+                <div class="settings-field">
+                    <label class="settings-field-label" for="chatProvider">桌面對話模式</label>
+                    <select class="settings-text-input" id="chatProvider">
+                        <option value="vrm">VRM · oMLX + Style-Bert-VITS2</option>
+                        <option value="omlx">oMLX · 手動</option>
+                        <option value="codex">Codex · ChatGPT</option>
+                        <option value="hermes">Hermes · All messages</option>
+                    </select>
+                    <span class="status-line">Use /agent for Hermes tasks or /chat for conversation.</span>
+                </div>
+                <div id="codexFields" hidden>
+                    <span class="status-line">ChatGPT also handles enabled desktop reactions. With Desktop Awareness enabled, window context and screenshots may be sent to ChatGPT. Voice synthesis stays on the configured TTS service.</span>
+                    <button type="button" class="primary-action" id="codexLogin">Sign in with ChatGPT</button>
+                    <span id="codexStatus" role="status" class="status-line"></span>
+                    <label class="settings-field-label" for="codexModel">Codex model</label>
+                    <input class="settings-text-input" id="codexModel" placeholder="Codex default">
+                </div>
+                <div id="companionFields">
+                    <div id="omlxFields">
+                    <h3 class="settings-section-title is-spaced">oMLX chat</h3>
+                    <div class="settings-field">
+                        <label class="settings-field-label" for="omlxUrl">Endpoint URL</label>
+                        <input class="settings-text-input" id="omlxUrl" type="url">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-field-label" for="omlxToken">API key</label>
+                        <input class="settings-text-input" type="password" autocomplete="off" id="omlxToken" placeholder="Automatic for local oMLX">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-field-label" for="omlxModel">Chat model</label>
+                        <input class="settings-text-input" id="omlxModel">
+                    </div>
+                    </div>
+                    <details>
+                        <summary class="settings-section-title">Character and memory</summary>
+                        <label class="settings-field-label" for="hikariPersona">Character instructions</label>
+                        <textarea class="settings-text-input" rows="5" maxlength="4000" id="hikariPersona"></textarea>
+                        <label class="settings-field-label" for="hikariMemories">Long-term facts and preferences</label>
+                        <textarea class="settings-text-input" rows="3" maxlength="2000" id="hikariMemories"></textarea>
+                        <label class="settings-field-label" for="hikariRelationship">Relationship and shared memories</label>
+                        <textarea class="settings-text-input" rows="3" maxlength="1000" id="hikariRelationship"></textarea>
+                        <button type="button" class="primary-action" id="clearRecent">Clear recent conversations</button>
+                    </details>
+                </div>
+                <h3 class="settings-section-title is-spaced">Hermes gateway</h3>
                 <div class="settings-field">
                     <label class="settings-field-label" for="websocketUrlInput">Gateway URL</label>
                     <input class="settings-text-input" type="text" id="websocketUrlInput"
@@ -743,7 +787,17 @@
                     <input class="settings-text-input" type="text" id="ttsModelInput"
                         placeholder="Model ID" />
                 </div>
-                <button id="saveConnectBtn" class="primary-action" type="button">Save Connection</button>
+                <details class="settings-field">
+                    <summary>Telegram 私聊 · ChatGPT + Fish Drama</summary>
+                    <p class="status-line">啟用後會讀取待收私訊，將對話、相片及共用記憶送交 ChatGPT，並回覆文字及日語語音。僅可使用沒有其他輪詢服務的專用 Bot。</p>
+                    <input id="phoneOwner" class="settings-text-input" placeholder="本人的 Telegram 數字 ID" inputmode="numeric">
+                    <input id="phoneKey" type="password" class="settings-text-input" placeholder="Bot Token（留空沿用）" autocomplete="off">
+                    <label><input type="checkbox" id="phoneEnable">啟用私人回覆</label>
+                    <label><input type="checkbox" id="phoneProactive">閒置時允許主動聯絡</label>
+                    <button id="phoneSave" class="primary-action" type="button">儲存 Telegram 設定</button>
+                    <span class="status-line" id="phoneStatus" role="status"></span>
+                </details>
+                <button id="saveConnectBtn"  class="primary-action" type="button">儲存連線設定</button>
             </section>
         </div>
 

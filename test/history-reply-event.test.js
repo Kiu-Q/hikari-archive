@@ -8,7 +8,7 @@ const eventSource = source.slice(source.indexOf('async function sendEventToAgent
 function harness() {
   const requests = [], spoken = [];
   const context = vm.createContext({
-    agentRequestQueue: [], isAgentRequestInProgress: false,
+    agentRequestQueue: [], isAgentRequestInProgress: false, desktopVisible: true, phoneActive: false,
     window: { sendAgentMessage() {}, lipSyncSystem: { startSpeaking: async text => spoken.push(text) } },
     logger: { info() {}, warn() {}, error() {} },
     document: { getElementById: () => null },

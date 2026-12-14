@@ -1,8 +1,14 @@
+import { telegramTransport } from './telegram-main.js';
+import { defaultSpeechUrl } from '../shared/voice-profiles.js';
+import { createServices } from '../shared/services.js';
 import {readMotions,writeMotion} from './motion-store.js';
-import { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
+import { codexAccount, codexChat } from '../shared/codex-provider.js';
+import { fetchLocalChat } from '../shared/local-chat.js';
+import { readDirectChat } from '../shared/direct-chat.js';
+import { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell, systemPreferences, safeStorage } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'fs';
 import { DesktopAwarenessService } from './desktop-awareness-main.js';
 import { awarenessConfig } from './awareness-config.js';
 import { createLocalTtsService } from './local-tts-main.js';
@@ -45,6 +51,62 @@ const isDev = process.env.NODE_ENV === 'development' ||
               !existsSync(path.join(__dirname, '../dist/index.html'));
 
 let mainWindow = null;
+let quitting = false;
+let background = process.argv.includes('--background');
+if (!app.requestSingleInstanceLock()) app.exit(0);
+function reveal() {
+  background = false;
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+app.on('second-instance', (_, args) => { if (!args.includes('--background')) reveal(); });
+let bot;
+const settingsPath = () => path.join(app.getPath('userData'),'telegram.enc');
+function botSettings() {
+  if (process.env.HIKARI_TELEGRAM_ENABLED === '1') return {
+    enabled:true, owner:process.env.HIKARI_TELEGRAM_USER_ID, key:process.env.HIKARI_TELEGRAM_BOT_TOKEN,
+    proactive:process.env.HIKARI_TELEGRAM_PROACTIVE === '1'
+  };
+  if (!existsSync(settingsPath())) return {};
+  return JSON.parse(safeStorage.decryptString(readFileSync(settingsPath())));
+}
+function secureHandler(name, handle) {
+  ipcMain.handle(name, async (event,...args) => {
+    if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame) throw Error('Invalid renderer');
+    try { return await handle(...args); }
+    catch { throw Error('Hikari service unavailable'); }
+  });
+}
+secureHandler('core:visible',()=>mainWindow.isVisible());
+secureHandler('phone:settings',input=>{
+  let config=botSettings();
+  if (input) {
+    const key=input.key || config.key;
+    if (input.enabled && (!/^\d+:[\w-]+$/.test(key) || !/^[1-9]\d*$/.test(input.owner))) throw Error();
+    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw Error();
+    config={owner:input.owner,key,enabled:!!input.enabled,proactive:!!input.proactive};
+    writeFileSync(settingsPath()+'.tmp',safeStorage.encryptString(JSON.stringify(config)),{mode:0o600});
+    renameSync(settingsPath()+'.tmp',settingsPath());
+    if (!config.enabled) bot=null;
+  }
+  return {owner:config.owner, enabled:config.enabled, proactive:config.proactive};
+});
+const phoneServices = createServices();
+secureHandler('phone:start',async (speechSettings = {})=>{
+  const config=botSettings();
+  if (!config.enabled) return null;
+  bot ??= telegramTransport({...config,voice:{speak:(input, model)=>phoneServices.synthesize(input,{
+      ttsUrl: defaultSpeechUrl, ttsToken: typeof speechSettings.token === 'string' ? speechSettings.token : undefined,
+      ttsModel: process.env.HIKARI_TELEGRAM_TTS_MODEL || model
+    })},
+    idle:()=>!mainWindow.isVisible() || powerMonitor.getSystemIdleTime()*1000>=awarenessConfig.idleReturn.minimumIdleMs});
+  return {owner:await bot.start(),proactive:config.proactive};
+});
+secureHandler('phone:next',offset=>bot.next(offset));
+secureHandler('phone:send',(...args)=>bot.send(...args));
+secureHandler('phone:stopped',()=>!bot || bot.stopped);
 let awarenessService = null;
 let localTtsService = null;
 let replyVolumeService = null;
@@ -229,18 +291,29 @@ function isMainRenderer(event) {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 }
 
-const hermesRequests = new Map();
-ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessionId } = {}) => {
+ipcMain.handle('codex:account', (event, login) => {
+  if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid renderer');
+  return codexAccount(login === true ? url => shell.openExternal(url) : undefined);
+});
+
+const chatRequests = new Map();
+ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessionId, direct } = {}) => {
   if (!isMainRenderer(event) || event.senderFrame !== event.sender.mainFrame
-    || typeof id !== 'string' || id.length !== 36 || hermesRequests.has(id)) {
+    || typeof id !== 'string' || id.length !== 36 || chatRequests.has(id)) {
     throw new TypeError('Invalid Hermes chat request');
   }
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
-  hermesRequests.set(id, controller);
+  chatRequests.set(id, controller);
   const cancel = () => controller.abort();
   event.sender.once('destroyed', cancel);
   try {
+    if (direct) {
+      const onDelta = delta => event.senderFrame?.send('chat:delta', id, delta);
+      if (direct === 'codex') return await codexChat(body.messages, { signal, model: body.model, onDelta });
+      const response = await fetchLocalChat(body.messages, { url: gatewayUrl, token, model: body.model, signal });
+      return await readDirectChat(response, onDelta);
+    }
     // Keep the deadline active through the response body as well as the headers.
     const response = await fetchHermesChat(body, { gatewayUrl, token, sessionId, signal }, fetch, 'error');
     return await serializeChatResponse(response);
@@ -248,18 +321,19 @@ ipcMain.handle('hermes:chat', async (event, id, body, { gatewayUrl, token, sessi
     if (signal.aborted) throw signal.reason;
     if (error.message !== 'fetch failed') throw error;
     const detail = error.cause?.code || error.cause?.message;
+    if (direct) throw new Error('Could not connect to oMLX. Check Settings → Connection.');
     const destination = new URL(gatewayUrl.trim().replace(/^ws/i, 'http')).origin;
     throw new Error(`Could not connect to Hermes at ${destination}${detail ? ` (${detail})` : ''}`, { cause: error });
   } finally {
     controller.abort();
     event.sender.removeListener('destroyed', cancel);
-    hermesRequests.delete(id);
+    chatRequests.delete(id);
   }
 });
 
 ipcMain.on('hermes:cancel-chat', (event, id) => {
   if (isMainRenderer(event) && event.senderFrame === event.sender.mainFrame) {
-    hermesRequests.get(id)?.abort();
+    chatRequests.get(id)?.abort();
   }
 });
 
@@ -319,6 +393,7 @@ function createAwarenessService() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
+    show: !background,
     width: 600,
     height: 900,
     transparent: true,
@@ -337,6 +412,15 @@ function createWindow() {
     }
   });
 
+  mainWindow.on('close', event=>{
+    if (quitting) return;
+    event.preventDefault();
+    mainWindow.hide();
+  });
+  for (const type of ['hide','show']) mainWindow.on(type,()=>mainWindow.webContents.send('core:visible',type==='show'));
+  mainWindow.webContents.on('render-process-gone',(_,detail)=>{
+    if (!quitting && detail.reason !== 'clean-exit') mainWindow.reload();
+  });
   keepWindowOnScreen(mainWindow, screen);
 
   // Load the app
@@ -532,7 +616,8 @@ app.whenReady().then(() => {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (mainWindow) reveal();
+    else if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
     }
   });
@@ -547,6 +632,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
+  quitting=true;
   musicBeatService?.stop();
   if (replyVolumeService?.active && !restoringVolumeForQuit) {
     event.preventDefault();

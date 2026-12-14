@@ -428,3 +428,21 @@ test('chat timeout also covers an upstream body that stalls after headers', asyn
   assert.equal(response.status, 504);
   assert.match((await response.json()).error.message, /timed out/);
 });
+
+test('direct web chat streams with server credentials and ignores client model, token and session', async t => {
+  const { baseUrl } = await startServer(t, {
+    direct: { model: 'chat', token: 'local-test', url: 'http://localhost:8000/v1' },
+    fetchImpl: async (url, options) => {
+      assert.equal(url, 'http://localhost:8000/v1/chat/completions');
+      assert.equal(options.headers.Authorization, 'Bearer local-test');
+      assert.equal(options.headers['X-Hermes-Session-Id'], undefined);
+      assert.equal(JSON.parse(options.body).model, 'chat');
+      return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const response = await postJson(baseUrl, '/api/direct', {
+    messages: [{ role: 'user', content: 'hello' }], model: 'other', url: 'https://invalid.example',
+  }, { 'X-Hermes-Session-Id': 'test', Authorization: 'Bearer other' });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'data: [DONE]\n\n');
+});
