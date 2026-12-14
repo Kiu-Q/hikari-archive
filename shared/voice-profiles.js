@@ -8,6 +8,7 @@ export const defaultSpeechUrl = 'http://127.0.0.1:8000';
 export function profileName(storage, channel) {
   const saved = storage.getItem(channel === 'telegram' ? 'hikari_telegram_profile' : 'hikari_desktop_profile');
   if (saved === 'vrm' || saved === 'telegram') return saved;
+  if (saved === 'omlx') return 'vrm';
   if (saved === 'codex') return 'telegram';
   return channel === 'telegram' ? 'telegram' : 'vrm';
 }
@@ -39,11 +40,40 @@ export async function speakWithProfile(input, options, synthesize) {
   const style = () => synthesize({ ...input, text: input.text.replace(/\[[a-z ]+\]/gi, '').trim() },
     options.vrmModel || profiles.vrm.ttsModel);
   if (options.profile !== 'telegram') return style();
-  try { return await synthesize(input, options.fishModel || profiles.telegram.ttsModel); }
+  try {
+    const result = await synthesize(input, options.fishModel || profiles.telegram.ttsModel);
+    if (!result || result.error || (typeof result === 'object' && (!result.audio || result.audio.byteLength === 0))) {
+      throw Error('Empty Fish response');
+    }
+    return result;
+  }
   catch (error) {
     if (error?.name === 'AbortError' || options.signal?.aborted) throw error;
     return style();
   }
+}
+
+// The local model is primed for the desktop schema, not Fish annotations.
+// Keep its normal Japanese-first field order, with the caption in the user's language.
+export const localPhonePrompt = [
+  'Reply with one JSON object only. No markdown or voice tags.',
+  'First write "text" in natural spoken Japanese with kana (max 450 characters).',
+  'Then write "translation", the same reply in the language the user used.',
+  'Example: {"text":"おつかれさま。","translation":"辛苦了。"}',
+].join('\n');
+
+export function phoneDialogue(content, profile, proactive) {
+  if (typeof content !== 'string') throw Error('Empty provider reply');
+  const raw = content.trim().replace(/^```(?:json)?\s*([\s\S]+?)\s*```$/i, '$1');
+  const value = JSON.parse(raw);
+  if (!value || value.error || value.ok === false) throw Error('Provider error');
+  if (proactive && (value.skip === true || value.reply === false)) return null;
+  if (value.reply === false || value.skip === true) throw Error('Missing dialogue');
+  if (profile === 'vrm' && !value.jp_script) {
+    const { text, translation } = value;
+    return telegramDialogue(JSON.stringify({ text:translation || text, jp_script:text }));
+  }
+  return telegramDialogue(raw);
 }
 
 const tags = ['softly', 'warmly', 'calmly', 'excited', 'playfully', 'sad', 'surprised',

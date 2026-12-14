@@ -82,7 +82,7 @@ secureHandler('core:visible',()=>mainWindow.isVisible());
 secureHandler('phone:settings',input=>{
   if (input === undefined) return phoneSettings.status();
   const state = phoneSettings.save(input);
-  if (!state.enabled) bot = null;
+  if (!state.enabled) { bot?.stop(); bot = null; }
   return state;
 });
 secureHandler('phone:import',()=>phoneSettings.importLegacy());

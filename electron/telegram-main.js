@@ -25,6 +25,7 @@ export function telegramTransport({ owner, key, voice, idle, fetchImpl=fetch }) 
   if (!/^[1-9]\d*$/.test(owner) || !/^\d+:[\w-]+$/.test(key)) throw Error('Invalid bot settings');
   const base = 'https://api.telegram.org/';
   let stopped = false, polling = false;
+  let retryVoice;
   async function api(method, params, timeout=45000) {
     const body = params instanceof FormData ? params : new URLSearchParams(params);
     let result;
@@ -58,6 +59,7 @@ export function telegramTransport({ owner, key, voice, idle, fetchImpl=fetch }) 
     return 'data:image/jpeg;base64,'+data.toString('base64');
   }
   return {
+    stop() { stopped=true; retryVoice=undefined; },
     async start() {
       if ((await api('getWebhookInfo',{})).url) { stopped=true; throw Error('Webhook active'); }
       return owner;
@@ -81,18 +83,32 @@ export function telegramTransport({ owner, key, voice, idle, fetchImpl=fetch }) 
       if (!['voice','text'].includes(kind) || typeof value!=='string' || value.length>4096) throw Error('Invalid delivery');
       const body=new FormData();
       body.set('chat_id',owner);
+      const cached=retryVoice;
+      retryVoice=undefined;
+      let encoded;
       if (kind==='voice') {
-        const {audio}=await voice.speak({text:value,speed:1},profiles.telegram.ttsModel,speech);
-        body.set('voice',new Blob([await opus(audio)],{type:'audio/ogg'}),'Hikari.ogg');
+        try {
+          if (speech?.retry && cached?.value===value) encoded=cached.encoded;
+          else {
+            const {audio}=await voice.speak({text:value,speed:1},profiles.telegram.ttsModel,speech);
+            encoded=await opus(audio);
+          }
+        } catch (error) {
+          return error?.name==='AbortError' || stopped ? 'failed' : 'retry-voice';
+        }
+        body.set('voice',new Blob([encoded],{type:'audio/ogg'}),'Hikari.ogg');
       } else body.set('text',value);
+      if (stopped) return 'failed';
       if (proactive && !idle()) return 'busy';
       try { await api(kind==='voice'?'sendVoice':'sendMessage',body); return 'sent'; }
       catch(error) {
         if (error.retry) {
           if (error.delay) await new Promise(r=>setTimeout(r,Math.min(300,error.delay)*1000));
+          if (stopped) return 'failed';
+          if (encoded && speech?.canRetry) retryVoice={value,encoded};
           return 'retry';
         }
-        if (stopped) throw error;
+        if (stopped) return 'failed';
         return 'unknown';
       }
     },

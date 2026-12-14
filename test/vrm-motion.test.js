@@ -85,6 +85,28 @@ test('a short message still glances, draws, holds, types, pockets and restores t
   idle.stop();
 });
 
+test('long reply keeps both hands up and thumb taps active through the next poll', () => {
+  const pose = phonePose();
+  const tick = () => { pose.update(vrm, 1/60); vrm.humanoid.update(); pose.restore(); };
+  pose.setActive(true);
+  for (let frame=0; frame<600; frame++) tick();
+  const held = position(raw('rightHand'));
+  for (let beat=0; beat<5; beat++) {
+    if (beat===2) pose.setActive(false);
+    if (beat===3) pose.setActive(true);
+    const taps=[];
+    for (let i=0;i<24;i++) {
+      tick();
+      assert.ok(position(raw('rightHand')).distanceTo(held)<.002);
+      taps.push(position(raw('rightThumbDistal')).z);
+    }
+    assert.ok(Math.max(...taps)-Math.min(...taps)>.005,'typing must not pause during handoff');
+  }
+  pose.setActive(false);
+  for(let i=0;i<160;i++) tick();
+  assert.equal(pose.busy,false);
+});
+
 test('renewed activity reverses stowing and holds until release', () => {
   const pose = phonePose();
   const tick = () => { pose.update(vrm, 1/60); vrm.humanoid.update(); pose.restore(); };
@@ -92,7 +114,7 @@ test('renewed activity reverses stowing and holds until release', () => {
   for (let i = 0; i < 300; i++) tick();
   const held = position(raw('rightHand'));
   pose.setActive(false);
-  for (let i = 0; i < 35; i++) tick();
+  for (let i = 0; i < 65; i++) tick();
   const lowering = position(raw('rightHand'));
   assert.ok(held.y - lowering.y > .08);
   pose.setActive(true);

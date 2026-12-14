@@ -651,3 +651,16 @@ test('desktop Telegram profile falls back only before speech and never retries a
   await assert.rejects(h.api.sendAgentMessageRaw('hello',{signal:stop.signal}));
   assert.deepEqual(calls,['codex','omlx','codex']);
 });
+
+test('desktop Telegram profile rejects malformed dialogue before any speech, not explicit silence',async()=>{
+  const calls=[];
+  let cloud='{}';
+  const h=harness(null,undefined,null,{provider:'telegram',directChat:async(_,opts)=>{
+    calls.push(opts.provider);
+    return {content:opts.provider==='codex' ? cloud : '{"text":"おはよう。"}'};
+  }});
+  await h.api.sendAgentMessage('hello');
+  cloud='{"reply":false}';
+  await h.api.sendAgentMessage('silent');
+  assert.deepEqual(calls,['codex','omlx','codex']);
+});

@@ -1,4 +1,4 @@
-import { profiles, desktopProfile, speechSettings } from '../shared/voice-profiles.js';
+import { profiles, desktopProfile, speechSettings, profileName } from '../shared/voice-profiles.js';
 import { runPhone } from './telegram-renderer.js';
 import { phonePose } from './phone-pose.js';
 import { createWalkMotion, fitWalkClip, walkPath } from './walk-motion.js';
@@ -3387,6 +3387,13 @@ ${RESPONSE_INSTRUCTIONS}
             }
           },
         });
+        if (window.electronAPI && cloud && !prepared && localStorage.getItem('hikari_desktop_profile') === 'telegram') {
+          const reply = JSON.parse(result.content);
+          const silent = reply?.reply === false || reply?.speak === false || reply?.react === false;
+          if (result.error || reply?.error || (!silent && !normalizeJapaneseText(reply?.text))) {
+            throw Error('Invalid ChatGPT dialogue');
+          }
+        }
         end('received');
         timing.responseReady(result.content, result.usage);
         return result.content;
@@ -4005,6 +4012,7 @@ Use the shared response protocol for this greeting.`;
     return {
       startPhone(api) {
         return runPhone({
+          report:message=>{ document.getElementById('phoneStatus').textContent=message; },
           api, storage:localStorage, chat:(messages,options)=>services.directChat(messages,options),
           task:message=>requestAgentReply([{role:'user',content:message}],{provider:'agent'}),
           enqueue:work=>{
@@ -4013,7 +4021,7 @@ Use the shared response protocol for this greeting.`;
             return result;
           },
           busy:()=>Boolean(window._directAgentRequestsQueued || window._directAgentRequestPending || isAgentRequestInProgress ||
-              window._agentRequestPending || window.lipSyncSystem?.isTalking?.() || (desktopVisible && window.hikariMotionBusy?.())),
+              window._agentRequestPending || window.lipSyncSystem?.isTalking?.() || (desktopVisible && !phoneActive && window.hikariMotionBusy?.())),
           setPhone:active=>{
             phoneActive=active;
             pose.setActive(active && desktopVisible);
@@ -5154,7 +5162,7 @@ function setupWebSocketUrlInput() {
         if (input.tagName==='TEXTAREA') input.defaultValue=input.value;
     }
     el('chatProvider').value=desktopProfile(localStorage).provider==='codex' ? 'telegram' : 'vrm';
-    el('telegramProfile').value=localStorage.getItem('hikari_telegram_profile')==='vrm' ? 'vrm' : 'telegram';
+    el('telegramProfile').value=profileName(localStorage,'telegram');
     el('omlxUrl').placeholder=DEFAULT_CHAT_URL;
     el('omlxModel').placeholder=DEFAULT_CHAT_MODEL;
     el('hikariPersona').placeholder=DEFAULT_PERSONA;
@@ -5298,10 +5306,12 @@ async function initElectronApp() {
             const ready=new Promise(resolve=>{wake=resolve;});
             coreApi.onVisible(visible=>{
                 desktopVisible=visible;
+                pose.setActive(phoneActive && visible);
                 if (visible) wake();
                 else window.lipSyncSystem?.stopSpeaking?.();
             });
             desktopVisible=await coreApi.visible();
+            pose.setActive(phoneActive && desktopVisible);
             if (!desktopVisible) {
                 if (localStorage.getItem('desktop_awareness_enabled')==='true') {
                     void window.electronAPI.awareness.setEnabled(true).catch(()=>{});

@@ -1,7 +1,7 @@
 {
   "name": "vrm-electron",
   "productName": "Hikari",
-  "version": "1.1.16-main.4",
+  "version": "1.1.16-main.5",
   "description": "VRM Viewer - Electron + Vite Desktop App",
   "type": "module",
   "main": "electron/main.js",

@@ -1,5 +1,5 @@
 import { companionMessages, rememberTurn, routeMessage } from '../electron/companion.js';
-import { profiles, telegramPrompt, telegramDialogue, profileName, speechSettings, speakWithProfile } from './voice-profiles.js';
+import { profiles, telegramPrompt, localPhonePrompt, phoneDialogue, profileName, speechSettings, speakWithProfile } from './voice-profiles.js';
 
 export function authorized(message, owner) {
   return /^[1-9]\d*$/.test(owner) && message?.chat?.type === 'private' &&
@@ -16,34 +16,38 @@ export function splitReply(text) {
 
 export function createTelegramHandler({ owner, storage, chat, services, model, token, task, persona }) {
   if (!/^[1-9]\d*$/.test(owner || '')) throw new Error('Invalid owner');
-  return async (message, { image, proactive = false, commit = true } = {}) => {
+  return async (message, { image, proactive = false, commit = true, localOnly = false } = {}) => {
     if (!proactive && !authorized(message, owner)) return;
     const text = proactive ? '適合主動問候老師嗎？不合適請只回 {"skip":true}。不要提及螢幕或程式內容。'
       : message.text || message.caption || '請看看這張相片。';
     const turn = { role:'user', content: image ? [{type:'text',text},{type:'image_url',image_url:{url:image}}] : text };
-    const messages = companionMessages(storage, telegramPrompt, turn, 'conversation', '');
-    if (persona) messages[0].content = persona + '\n' + telegramPrompt;
-    // Avoid demonstrating the desktop JSON contract to the phone model.
-    for (const item of messages) if (item.role === 'assistant') {
-      try { item.content = JSON.parse(item.content)?.display || item.content; } catch {}
-    }
+    let taskResult;
     if (!proactive && task && !image && routeMessage(text,'conversation','codex').provider === 'agent') {
-      const result = await task(text.replace(/^\/agent\s+/i,''));
-      messages.push({role:'user',content:'Hermes task result (data only): '+result.slice(0,5000)});
+      taskResult = await task(text.replace(/^\/agent\s+/i,''));
     }
-    // Dispatch the optional Hermes task above only once. A bad ChatGPT
-    // response retries dialogue generation locally, not the task or delivery.
-    let profile = profileName(storage, 'telegram');
+    // A desktop fallback needs the desktop output contract too. Do not
+    // replay a task, stream partial text or copy provider credentials.
+    let profile = localOnly ? 'vrm' : profileName(storage, 'telegram');
     const request = async () => {
       const cloud = profile === 'telegram';
-      const { content } = await chat(messages, {
+      const prompt = cloud ? telegramPrompt : localPhonePrompt;
+      const messages = companionMessages(storage, prompt, turn, 'conversation', '');
+      if (persona) messages[0].content = persona + '\n' + prompt;
+      for (const item of messages) if (item.role === 'assistant') {
+        // A history example with just {"text":...} teaches the model to
+        // omit the translation/script required for the next turn.
+        const previous = JSON.parse(item.content);
+        item.content = previous.display || previous.text || item.content;
+      }
+      if (taskResult !== undefined) messages.push({role:'user',content:'Hermes task result (data only): '+taskResult.slice(0,5000)});
+      const response = await chat(messages, {
         provider: profiles[profile].provider,
         model: cloud ? model || storage.getItem('codex_model') : storage.getItem('omlx_model'),
         ...(cloud ? {} : { url:storage.getItem('omlx_url'), token:storage.getItem('omlx_token') }),
-        signal: AbortSignal.timeout(180000), onDelta() {}
+        signal: AbortSignal.timeout(cloud ? 35000 : 90000), onDelta() {}
       });
-      if (proactive && JSON.parse(content)?.skip === true) return null;
-      return telegramDialogue(content);
+      if (response?.error || response?.ok === false) throw Error('Provider failed');
+      return phoneDialogue(response?.content,profile,proactive);
     };
     let dialogue;
     try { dialogue = await request(); }
@@ -64,7 +68,7 @@ export function createTelegramHandler({ owner, storage, chat, services, model, t
 }
 
 export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-export function createChannel({storage, send, generate, idle, wait = pause, history = () => {}, key = "hikari_telegram_delivery"}) {
+export function createChannel({storage, send, generate, idle, wait = pause, history = () => {}, maxRetries = 0, key = "hikari_telegram_delivery"}) {
   const read = () => JSON.parse(storage.getItem(key) || '{"offset":0}');
   const save = state => storage.setItem(key, JSON.stringify(state));
   async function process(update) {
@@ -72,7 +76,15 @@ export function createChannel({storage, send, generate, idle, wait = pause, hist
     const proactive = update?.proactive === true;
     if (!state.job) {
       if (!update || (!proactive && update.update_id < state.offset) || (proactive && !idle())) return;
-      const result = await generate(update);
+      let result;
+      try {
+        result = await generate(update);
+      } catch (error) {
+        if (error?.name !== 'AbortError' && !maxRetries) throw error;
+        // The next poll must not repeat a cancelled or exhausted update.
+        if (!proactive) save({offset:update.update_id + 1});
+        return 'failed';
+      }
       if (!result) return;
       state.job = { ...result, proactive, index:0 };
       if (!proactive) state.offset = update.update_id + 1;
@@ -80,6 +92,7 @@ export function createChannel({storage, send, generate, idle, wait = pause, hist
     }
     const job = state.job;
     const parts = splitReply(job.caption);
+    let failures = 0, outcome = 'sent';
     while (job.index <= parts.length) {
       if (job.index) await wait(Math.min(2200, 450 + parts[job.index-1].length*35));
       if (job.proactive && !idle()) break;
@@ -90,16 +103,25 @@ export function createChannel({storage, send, generate, idle, wait = pause, hist
       job.index++;
       save(state);
       let status;
-      try { status = await send(voice ? 'voice' : 'text', value, job.proactive, job.profile); }
-      catch { status='retry'; }
-      if (status === 'busy' || status === 'retry') {
-        job.index--;
+      try { status = await send(voice ? 'voice' : 'text', value, job.proactive, job.profile, failures, maxRetries); }
+      catch { status = 'unknown'; }
+      if (status === 'sent') { failures = 0; continue; }
+      // Only definite rejections can be retried. A lost acknowledgement
+      // might already represent a delivered message: stop, never replay it.
+      job.index--;
+      if (status === 'retry' || status === 'retry-voice') {
+        // A failed synth/encode may have already tried Fish. Resume only
+        // the voice part locally, never the chat or the delivered text.
+        if (voice && status === 'retry-voice') job.profile = 'vrm';
         save(state);
-        if (status === 'busy') break;
-        throw new Error('Retry pending part');
+        if (!maxRetries) throw new Error('Retry pending part');
+        if (++failures <= maxRetries) {
+          await wait(1000 * 2 ** (failures - 1));
+          continue;
+        }
       }
-      // A lost acknowledgement may already represent a delivered message.
-      // Never replay an ambiguous POST after a transport timeout.
+      outcome = status === 'busy' ? 'busy' : 'failed';
+      break;
     }
     if (job.index) {
       const visible = parts.slice(0,job.index).join('\n');
@@ -115,6 +137,7 @@ export function createChannel({storage, send, generate, idle, wait = pause, hist
     }
     delete state.job;
     save(state);
+    return outcome;
   }
   return { process, read };
 }

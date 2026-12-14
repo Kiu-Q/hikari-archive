@@ -13,14 +13,28 @@ export function createProfileVoice({ fetchImpl = fetch, read = readFile } = {}) 
     catch { return {}; }
   }
   return async (input, options) => {
-    const { ttsUrl = defaultSpeechUrl, ttsToken } = options;
+    const { ttsToken } = options;
+    const ttsUrl = (options.ttsUrl || defaultSpeechUrl).replace(/\/v1\/?$/, '');
     const local = [defaultSpeechUrl, defaultSpeechUrl + '/v1/audio/speech'].includes(ttsUrl.replace(/\/+$/, ''));
     const token = ttsToken || (local ? (await settings('settings.json')).auth?.api_key : undefined);
     const inventory = local ? await settings('model_settings.json') : {};
     const models = inventory.models || inventory;
-    return speakWithProfile(input, options, (request, model) => {
+    return speakWithProfile(input, options, async (request, model) => {
+      // HikariTTS was the old bundled Style-Bert alias.
+      if (local && model === 'HikariTTS' && models['Hikari-Style-Bert-VITS2-MLX']?.model_alias) {
+        model = 'Hikari-Style-Bert-VITS2-MLX';
+      }
       const alias = Object.hasOwn(models, model) && models[model]?.model_alias;
-      return services.synthesize(request, { ttsUrl, ttsToken:token, ttsModel:alias || model });
+      const deadline = AbortSignal.timeout(request === input ? 45000 : 90000);
+      const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+      try {
+        return await services.synthesize(request, { ttsUrl, ttsToken:token, ttsModel:alias || model, signal });
+      } catch (error) {
+        // Some HTTP clients turn a provider deadline into an AbortError.
+        // Only a caller cancellation should suppress the backup voice.
+        if (deadline.aborted && !options.signal?.aborted) throw deadline.reason;
+        throw error;
+      }
     });
   };
 }

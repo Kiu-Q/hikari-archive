@@ -70,7 +70,10 @@ export function phonePose() {
   const saved = new Map();
   let eyes;
   function setActive(value) {
-    if (value && !active) pending = true;
+    // A following update may already be queued when the final POST is
+    // acknowledged. Keep tapping through that poll instead of re-reading.
+    if (value && !active && time < draw) pending = true;
+    if (!value && active && time === draw) hold = Math.max(hold, .45);
     active = value;
   }
   function restore() {
