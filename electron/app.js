@@ -1,6 +1,7 @@
 import { profiles, desktopProfile } from '../shared/voice-profiles.js';
 import { runPhone } from './telegram-renderer.js';
 import { phonePose } from './phone-pose.js';
+import { createWalkMotion, fitWalkClip, walkPath } from './walk-motion.js';
 const pose = phonePose();
 let phoneActive=false, desktopVisible=true;
 const coreApi=window.electronAPI?.core;
@@ -118,7 +119,7 @@ async function sendEventToAgent(eventType, message, options = {}) {
 // Expose on window so it's accessible from within module IIFEs
 window.sendEventToAgent = sendEventToAgent;
 window.isAgentInteractionPending = () => Boolean(
-    phoneActive || isAgentRequestInProgress || agentRequestQueue.length ||
+    phoneActive || window.hikariPhoneMotionBusy?.() || isAgentRequestInProgress || agentRequestQueue.length ||
     window._directAgentRequestPending || window._directAgentRequestsQueued
 );
 
@@ -177,11 +178,7 @@ const CoreModule = (() => {
         TRANSITION_TIME: 0.5,
         T_OFFSET: 0,
         // Walk sequence configuration
-        WALK_WINDOW_OFFSET: 600,
-        WALK_START_DELAY: 0,
-        WALK_WALK_DURATION: 5.2,
-        WALK_TURN_DURATION: 1.3,
-        WALK_TIME_SCALE: 1,
+        WALK_TIME_SCALE: 1.22,
 
         // Let VRM spring bones settle after the startup pose is applied.
         STARTUP_HAIR_SETTLE_TIME: 1.0,
@@ -205,9 +202,8 @@ const CoreModule = (() => {
     let idleSuspended = false;
     let transitionStartTime = 0;
     let transitionDuration = CONFIG.TRANSITION_TIME;
-    let walkingInitialRotY = 0;
+    let walkMotion = null;
     let isPlayingWalkSequence = false;
-    let walkingWindowInitialPos = null;
     let isPlayingSequence = false;
     let currentIdleTimeout = null;
     let activeFacialExpression = null;
@@ -1977,7 +1973,7 @@ const CoreModule = (() => {
         });
     }
 
-    async function startSmoothTransition(url, { loopMode = THREE.LoopRepeat, startOffset = CONFIG.T_OFFSET, resetPose = false, transitionTime = CONFIG.TRANSITION_TIME, idlePair = null, allowDuringDrag = false, shouldStart = null } = {}) {
+    async function startSmoothTransition(url, { loopMode = THREE.LoopRepeat, startOffset = CONFIG.T_OFFSET, resetPose = false, transitionTime = CONFIG.TRANSITION_TIME, idlePair = null, allowDuringDrag = false, shouldStart = null, prepareClip = null } = {}) {
         if (!currentVrm || (!window.electronAPI && !isWebAnimationAllowed(url))) return null;
         if (window.isAnimationUrlEnabled && !window.isAnimationUrlEnabled(url)) return null;
 
@@ -2000,6 +1996,7 @@ const CoreModule = (() => {
                 const toClip = createVRMAnimationClip(vrmAnimationData, currentVrm);
 
                 if (toClip) {
+                    prepareClip?.(toClip);
                     if (getVRMAFileName(url).startsWith('react_')) toClip.isGesture = true;
                     toClip.isPantograph = getVRMAFileName(url) === 'idle_pantograph.vrma';
                     toClip.idlePair=idlePair; toClip.motionFile=getVRMAFileName(url); idleExpressionClips.add(toClip);
@@ -2542,7 +2539,8 @@ const CoreModule = (() => {
         }
     }
 
-    window.hikariMotionBusy = () => isPlayingWalkSequence || isPlayingSequence || isSitAnimationActive || isTransitioning;
+    window.hikariPhoneMotionBusy = () => pose.busy;
+    window.hikariMotionBusy = () => pose.busy || isPlayingWalkSequence || isPlayingSequence || isSitAnimationActive || isTransitioning;
     function animate() {
         requestAnimationFrame(animate);
 
@@ -2609,8 +2607,10 @@ const CoreModule = (() => {
             }
 
             restoreTail(currentVrm);
-            pose(currentVrm,phoneActive);
-            currentVrm.update(deltaTime);
+            pose.update(currentVrm, deltaTime);
+            // Keep temporary normalized rotations out of the next mixer pass.
+            try { currentVrm.update(deltaTime); }
+            finally { pose.restore(); }
             const clip = currentAction?.getClip();
             const target = idleClips.has(clip) ? 1 : 0;
             tailSwayWeight = THREE.MathUtils.damp(tailSwayWeight, target, 7, deltaTime);
@@ -2624,6 +2624,7 @@ const CoreModule = (() => {
         }
 
         controls.update();
+        walkMotion?.step(currentVrm, currentAction, isWindowDragging);
         alignFloor(currentVrm?.scene,camera,renderer.domElement.clientHeight);
         renderer.render(scene, camera);
     }
@@ -2722,118 +2723,34 @@ const CoreModule = (() => {
             }
             idleSuspended = true;
 
-            const walkTimeScale = CONFIG.WALK_TIME_SCALE;
+            const vrm = currentVrm;
+            const bounds = await window.electronAPI.getWindowBounds();
+            const { sign, room } = walkPath(bounds, window.screen);
+            if (room < 1 || currentVrm !== vrm || isWindowDragging) return;
 
-            let walkingDirection = 'right';
-            
-            if (window.electronAPI) {
-                try {
-                    walkingWindowInitialPos = await window.electronAPI.getWindowPosition();
-                    
-                    const windowBounds = await window.electronAPI.getWindowBounds();
-                    const screenWidth = window.screen ? window.screen.width : window.innerWidth;
-                    const screenCenter = screenWidth / 2;
-                    
-                    const windowCenterX = walkingWindowInitialPos.x + (windowBounds.width / 2);
-                    walkingDirection = windowCenterX < screenCenter ? 'right' : 'left';
-                    
-                    logger.info('walk-electron', 'window center:', windowCenterX, 'screen center:', screenCenter, 'walking:', walkingDirection);
-                } catch (e) {
-                    logger.warn('walk-electron', 'failed to get window position:', e);
-                    walkingWindowInitialPos = { x: 0, y: 0 };
-                }
-            }
-
-            walkingInitialRotY = currentVrm.scene.rotation.y;
-
-            const leg = CONFIG.WALK_WALK_DURATION;
-            const turn = CONFIG.WALK_TURN_DURATION;
-
-            logger.info('walk-electron', 'timing config', {
-                startDelay: CONFIG.WALK_START_DELAY,
-                direction: walkingDirection,
-                leg,
-                turn,
+            const action = await startSmoothTransition(vrmaUrl, {
+                idlePair, loopMode: THREE.LoopOnce, transitionTime: .35,
+                shouldStart: () => currentVrm === vrm && !isWindowDragging,
+                prepareClip: clip => fitWalkClip(clip, vrm, camera, bounds.width, room)
             });
-
-            logger.info('walk-electron', 'waiting before starting clip...');
-            await new Promise(resolve => setTimeout(resolve, CONFIG.WALK_START_DELAY * 1000));
-
-            logger.info('walk-electron', 'turning to face', walkingDirection, ', duration (ms)', turn * 1000);
-            let action = await startSmoothTransition(vrmaUrl, { idlePair, loopMode: THREE.LoopRepeat, transitionTime: 0.5 });
-            if (action) {
-                try {
-                    if (typeof action.setEffectiveTimeScale === 'function') {
-                        action.setEffectiveTimeScale(walkTimeScale);
-                    } else {
-                        action.timeScale = walkTimeScale;
-                    }
-                } catch (e) {
-                    logger.warn('walk-electron', 'failed to set time scale for initial turn', e);
-                }
-            }
-            await animateElectronWalkPhase(0, turn, 'initial_turn', walkingDirection);
-
-            await animateElectronWalkPhase(turn, turn + leg, 'walk', walkingDirection);
-
-            await animateElectronWalkPhase(turn + leg, turn + leg + turn, 'turn_to_forward', walkingDirection);
-
-            logger.info('walk-electron', 'finished, keeping current position and rotation');
-
-            logger.info('walk-electron', 'calling loadIdleLoop at end of sequence');
-            await loadIdleLoop();
-            
+            if (!action) return;
+            action.setEffectiveTimeScale(CONFIG.WALK_TIME_SCALE);
+            // Sample after the VRM update in animate(). Pausing the mixer
+            // or hiding the desktop now pauses the entire walk, including yaw.
+            walkMotion = createWalkMotion({
+                vrm, action, camera, width: bounds.width, sign, room,
+                move: dx => window.electronAPI.setWindowPosition(bounds.x + dx, bounds.y)
+                    .catch(error => logger.warn('walk-electron', 'Could not move window', error))
+            });
+            if (await walkMotion.done) await loadIdleLoop(action);
+        } catch (error) {
+            logger.warn('walk-electron', 'Could not start walk', error);
         } finally {
-            logger.info('walk-electron', 'runElectronWalkSequence finished');
+            walkMotion = null;
             isPlayingWalkSequence = false;
             idleSuspended = false;
             scheduleRandomIdle();
         }
-    }
-
-    function animateElectronWalkPhase(startTimeSec, endTimeSec, phaseType, direction = 'right') {
-        return new Promise(resolve => {
-            const durationMs = (endTimeSec - startTimeSec) * 1000;
-            const startTime = performance.now();
-            const windowOffset = CONFIG.WALK_WINDOW_OFFSET;
-
-            function step() {
-                const elapsed = performance.now() - startTime;
-                const u = Math.min(1, elapsed / durationMs);
-                if (!currentVrm) return resolve();
-
-                // Enter and leave the stride continuously during the two turns.
-                const sign = direction === 'right' ? 1 : -1;
-                const turn = CONFIG.WALK_TURN_DURATION;
-                const leg = CONFIG.WALK_WALK_DURATION;
-                const progress = u;
-                const ease = u*u*(3-2*u);
-                const yaw = phaseType==='walk' ? 1 : phaseType==='initial_turn' ? ease : 1-ease;
-                const ramp = turn / (2*(turn+leg));
-                const travel = phaseType==='initial_turn' ? ramp*u*u :
-                    phaseType==='walk' ? ramp + (1-2*ramp)*u : 1-ramp*(1-u)**2;
-                const rotY = walkingInitialRotY + sign*Math.PI/2*yaw;
-                const windowX = walkingWindowInitialPos.x + sign*Math.round(windowOffset*travel);
-
-                currentVrm.scene.rotation.y = rotY;
-
-                if (window.electronAPI && walkingWindowInitialPos) {
-                    try {
-                        window.electronAPI.setWindowPosition(windowX, walkingWindowInitialPos.y);
-                    } catch (e) {
-                        logger.warn('walk-electron', 'failed to update window position:', e);
-                    }
-                }
-
-                if (progress < 1) {
-                    requestAnimationFrame(step);
-                } else {
-                    resolve();
-                }
-            }
-
-            step();
-        });
     }
 
     // ============================================================
@@ -4093,6 +4010,7 @@ Use the shared response protocol for this greeting.`;
               window._agentRequestPending || window.lipSyncSystem?.isTalking?.() || (desktopVisible && window.hikariMotionBusy?.())),
           setPhone:active=>{
             phoneActive=active;
+            pose.setActive(active && desktopVisible);
             if (active) {
               awarenessController?.onUserMessageStarted();
               window.lipSyncSystem?.stopSpeaking?.();
