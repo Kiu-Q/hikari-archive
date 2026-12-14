@@ -36,7 +36,7 @@ test('blocks seated startup clips in filenames and full URLs with query strings 
 test('allows idle, wave, turn-around, and other non-sit/walk animations', () => {
   for (const value of [
     'idle_loop.vrma',
-    '/VRMA/idle_airplane.vrma?rev=2',
+    '/VRMA/react_volunteer.vrma?rev=2',
     'wave_fast.vrma',
     'wave_both.vrma',
     'start_2turnAround.vrma',

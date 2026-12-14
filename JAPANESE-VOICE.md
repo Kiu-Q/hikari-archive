@@ -4,14 +4,17 @@ Hikari's Hermes HTTP prompt requests one JSON object.
 
 ```json
 {
+  "reply": true,
+  "translation": "老師，早晨！",
   "text": "せんせい、おはよう！",
   "animation": { "file": "wave_fast.vrma", "timing": "during" },
   "expression": { "name": "neutral" }
 }
 ```
 
-The speech bubble, chat history, and local Japanese voice use the same
-Japanese dialogue from the `text` field. Dialogue can contain several sentences
+The Japanese voice and speech bubble use `text`. Chat history displays the
+Hong Kong Traditional Chinese `translation` when available and falls back to
+`text`. The translation is never sent to speech synthesis. Dialogue can contain several sentences
 and is limited to 500 characters. Animation and expression can be null.
 Desktop awareness uses the same spoken response format with `"reply":true`.
 `{"reply":false}` remains silent.
@@ -32,7 +35,7 @@ overrides the Python executable used to start the adapter.
 The app sends a narrow request through preload IPC to its main process. The main
 process fetches WAV bytes and passes them back to the renderer. Generation is
 serialized and repeated sentences use the adapter's cache. If the voice service
-fails, the Japanese reply remains in history and a voice-unavailable status is
+fails, the chat reply remains in history and a voice-unavailable status is
 shown.
 
 ## Mouth and animation timing
@@ -46,7 +49,7 @@ URLs and audio contexts are released after completion, errors, or cancellation.
 
 The reply is staged before presentation: generate the WAV, prepare the animation
 clip without playing it, then start playback. The audio's actual `playing` event
-reveals the Japanese bubble/history, starts the prepared animation, and applies
+reveals the Japanese bubble and chat message, starts the prepared animation, and applies
 the expression together. No new reply text or response animation is shown while
 TTS is still generating. If speech cannot be generated, the Japanese reply is
 shown as a text-only fallback.

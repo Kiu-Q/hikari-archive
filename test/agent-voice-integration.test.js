@@ -1,3 +1,5 @@
+import {motions,option as motionOption,simple} from '../electron/motion-options.js';
+import { createGestureSelector } from '../electron/gesture-policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -6,6 +8,7 @@ import { createReplyTimingRecorder } from '../electron/reply-timing.js';
 import { createServices } from '../shared/services.js';
 import {
   RESPONSE_INSTRUCTIONS,
+  normalizeDialogue,
   normalizeJapaneseText
 } from '../electron/agent-response-contract.js';
 import { prepareSpeechSegments, cancelSpeechPreparations } from '../electron/speech-segments.js';
@@ -51,16 +54,16 @@ function harness(reply, speak = async () => {}, awareness = null, { browser = fa
     syntheses.push({ input, signal: options.signal });
     return { audio: new Uint8Array([1]), durationSeconds: 0.1, sampleRate: 24_000, channels: 1 };
   };
-  const context = vm.createContext({
+  const context = vm.createContext({motions,motionOption,simple,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
     agentRequestQueue: [], isAgentRequestInProgress: false,
-    window, createReplyTimingRecorder, document: { getElementById: () => null },
+    window, motions, motionOption, simple, createGestureSelector, createReplyTimingRecorder, document: { getElementById: () => null },
     localStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key),
     },
     testEnv: {},
-    RESPONSE_INSTRUCTIONS, normalizeJapaneseText, prepareSpeechSegments, cancelSpeechPreparations,
+    RESPONSE_INSTRUCTIONS, normalizeDialogue, normalizeJapaneseText, prepareSpeechSegments, cancelSpeechPreparations,
     normalizeScreenshotAttachment, screenshotMessageContent,
     worldStateStore: { applyPatch() {}, serializeForAgent: () => environmentContext },
     awarenessController: null, isExpectedAwarenessAbort: () => false,
@@ -550,4 +553,24 @@ test('real reply path records one HTTP attempt, synthesis and first speech start
   assert.ok(records[0].marks.speech_started >= records[0].marks.first_audio_ready);
   assert.equal(records[0].totalToSpeechMs, records[0].marks.speech_started);
   assert.equal(h.window.hikariReplyTimings.exportJSON().includes('早晨'), false);
+});
+
+test('only the Japanese script is spoken and chat uses the translation when available', async () => {
+  for (const translation of ['  老師，早晨～  ', undefined, ' ', 42, '字'.repeat(501)]) {
+    const text = 'せんせい、おはよう～';
+    const spoken = [];
+    const h = harness(JSON.stringify({ reply: true, text, translation, expression: 'shy' }),
+      async line => spoken.push(line));
+    await h.api.sendAgentMessage('早晨');
+    assert.deepEqual(spoken, [text]);
+    assert.equal(h.syntheses.map(item => item.input.text).join(''), text);
+    assert.equal(h.history.at(-1).text, translation === '  老師，早晨～  ' ? '老師，早晨～' : text);
+  }
+});
+
+test('the voice reads the Japanese name while the message keeps the Chinese name', async () => {
+  const h = harness('{"reply":true,"text":"小光だよ","translation":"係小光呀"}');
+  await h.api.sendAgentMessage('邊個呀？');
+  assert.equal(h.syntheses[0].input.text, 'ヒカリだよ');
+  assert.equal(h.history.at(-1).text, '係小光呀');
 });

@@ -265,7 +265,7 @@ function scheduleRandomIdle() {
 
 async function playRandomIdle() {
     if (!currentVrm || !isIdleMode) return;
-    const idleAnimations = ['idle_airplane.vrma','idle_look.vrma','idle_shoot.vrma','idle_sport.vrma','idle_stretch.vrma','idle_vSign.vrma','wave_both.vrma','wave_fast.vrma','wave_left.vrma','wave_right.vrma','start_2turnAround.vrma'];
+    const idleAnimations = ['idle_look.vrma','idle_pantograph.vrma','idle_stretch.vrma','idle_vSign.vrma','wave_both.vrma','wave_fast.vrma','wave_left.vrma','wave_right.vrma','start_2turnAround.vrma'];
     const randomAnim = idleAnimations[Math.floor(Math.random() * idleAnimations.length)];
     const url = ASSET_BASE_URL + 'VRMA/' + randomAnim;
     logger.info('idle', 'Playing random idle:', randomAnim);

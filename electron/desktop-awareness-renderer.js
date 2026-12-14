@@ -1,3 +1,4 @@
+import { quietWork, workKey } from './reaction-policy.js';
 import { awarenessConfig } from './awareness-config.js';
 import { normalizeJapaneseText } from './agent-response-contract.js';
 import { normalizeScreenshotAttachment } from './screenshot-attachment.js';
@@ -68,6 +69,7 @@ export function parseAwarenessResponse(value) {
   const response = {
     react: true,
     text,
+    ...(parsed.translation ? { translation: parsed.translation } : {}),
     animation: parsed.animation || null,
     expression: parsed.expression || null
   };
@@ -93,12 +95,7 @@ and no recent reaction already covers this moment. Acknowledge the change withou
 report. The signal only proves that system audio output is active. Do not claim or guess the track,
 title, or content unless that information is explicitly present above.`
     : candidate.trigger === 'typing_session_end'
-      ? `A sustained or meaningful typing burst (especially 8 or more key events, or a burst lasting
-several seconds) should usually receive one brief supportive or contextual reaction when the
-assistant is idle. A tiny burst of a few keys can stay silent. Do not claim to know what was typed;
-use the supplied application and window context, and visible evidence if a screenshot is provided.
-Do not withhold a useful acknowledgment
-solely because the exact text is unavailable.`
+      ? `Even a meaningful typing session is usually ongoing work. Default to {"reply":false}. Only give a brief contextual reaction to a newly visible result or problem. Do not claim to know what was typed. No progress checks or generic encouragement.`
       : candidate.trigger === 'application_changed' || candidate.trigger === 'window_changed'
         ? `A stable move into a meaningfully different application or window can merit one short,
 context-aware reaction when its visible title or app identity gives a useful clue (for example,
@@ -463,6 +460,8 @@ export class AwarenessController {
       return;
     }
 
+    // A tab switch, typing pause and click can all describe the same work.
+    if (quietWork(candidate, this.recentReactions, this.lastTypingCheck ?? -Infinity, now)) return;
     const dedupeKey = awarenessDedupeKey(candidate);
     const duplicate = this.recentReactions.some((reaction) => (
       reaction.key === dedupeKey &&
@@ -495,6 +494,7 @@ export class AwarenessController {
       return;
     }
 
+    if (candidate.trigger === 'typing_session_end') this.lastTypingCheck = now;
     await this.analyzeCandidate(candidate);
   }
 
@@ -581,7 +581,7 @@ export class AwarenessController {
       if (decision.speak === false && decision.visualReaction) {
         this.applyVisualReaction(decision.visualReaction, decision.expression);
         this.recentReactions.push({
-          key: awarenessDedupeKey(candidate), trigger: candidate.trigger,
+          key: awarenessDedupeKey(candidate), workKey: workKey(candidate), trigger: candidate.trigger,
           appName: candidate.context?.appName || '', windowTitle: candidate.context?.windowTitle || '',
           timestamp: Date.now(), reactionText: ''
         });
@@ -592,6 +592,7 @@ export class AwarenessController {
 
       const command = this.parseAgentResponse(JSON.stringify({
         text: decision.text,
+        translation: decision.translation,
         expression: decision.expression,
         animation: decision.animation
       }));
@@ -607,7 +608,7 @@ export class AwarenessController {
       this.lastSpeechAt = reactedAt;
       if (candidate.priority !== 'important') this.reactionTimes.push(reactedAt);
       this.recentReactions.push({
-        key: awarenessDedupeKey(candidate),
+        key: awarenessDedupeKey(candidate), workKey: workKey(candidate),
         trigger: candidate.trigger,
         appName: candidate.context?.appName || '',
         windowTitle: candidate.context?.windowTitle || '',

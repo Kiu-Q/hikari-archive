@@ -367,10 +367,8 @@ The VRM character responds to clicks/touches on different body parts:
 | File | Description | Loop |
 |------|-------------|------|
 | `idle_loop.vrma` | Continuous idle animation | Yes |
-| `idle_airplane.vrma` | Make airplane gesture with arm | No |
-| `idle_shoot.vrma` | Make shooting gesture with hand | No |
+| `idle_pantograph.vrma` | Step out and raise both hands beside the cap | No |
 | `idle_sit.vrma` | Sit down → sitting loop → stand up (Electron) | Sitting phase |
-| `idle_sport.vrma` | Do sports movements/stretching | No |
 | `idle_stretch.vrma` | Stretch body and limbs | No |
 | `idle_vSign.vrma` | Make V-sign with hand | No |
 | `idle_walk.vrma` | Turn → walk horizontally → face forward (Electron) | Walking phase |
@@ -384,6 +382,7 @@ The VRM character responds to clicks/touches on different body parts:
 ### Interaction Animations
 | File | Description | Loop |
 |------|-------------|------|
+| `react_*.vrma` | Seven one-shot gestures for conversation, previewable in Motion settings | No |
 | `wave_both.vrma` | Wave with both hands | No |
 | `wave_left.vrma` | Wave with left hand | No |
 | `wave_right.vrma` | Wave with right hand | No |

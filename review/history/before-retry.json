@@ -1,0 +1,47 @@
+{
+  "idle_pantograph.vrma": {
+    "rating": "Adjust",
+    "note": "1. the head and eyes should still face forward\n2, actually the paws should be facing up, do this animation again, with natural bones movements",
+    "updated": "2026-12-13T15:59:42.337Z"
+  },
+  "hang.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:00:13.222Z"
+  },
+  "idle_look.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:00:44.692Z"
+  },
+  "idle_loop.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:01:15.355Z"
+  },
+  "idle_sit.vrma": {
+    "rating": "Adjust",
+    "note": "1. this is what we need to fix from stratch, a. the sit should be on the floor (as no actual seat for her, b. need to covers full animation movements of her from standing to sit, and from sitting to standing, with reference to sit down and sit up, c. from codebase level, there should also be small movements when seated, similar to idle loop or sway",
+    "updated": "2026-12-13T16:29:07.776Z"
+  },
+  "idle_stretch.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:05:51.024Z"
+  },
+  "idle_vSign.vrma": {
+    "rating": "Adjust",
+    "note": "face to the front when doing the pose",
+    "updated": "2026-12-13T16:29:38.598Z"
+  },
+  "idle_walk.vrma": {
+    "rating": "Keep",
+    "note": "inspect the whole walk progress, from turning to facing front, you should ",
+    "updated": "2026-12-13T16:30:09.441Z"
+  },
+  "react_downcast.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:30:36.334Z"
+  }
+}

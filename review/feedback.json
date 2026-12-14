@@ -1,0 +1,202 @@
+{
+  "idle_pantograph.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:43:58.205Z"
+  },
+  "hang.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:00:13.222Z"
+  },
+  "idle_look.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:00:44.692Z"
+  },
+  "idle_loop.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:01:15.355Z"
+  },
+  "idle_sit.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:53:22.096Z"
+  },
+  "idle_stretch.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:05:51.024Z"
+  },
+  "idle_vSign.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:38:14.929Z"
+  },
+  "idle_walk.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:19:12.519Z"
+  },
+  "react_downcast.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:30:36.334Z"
+  },
+  "react_glance.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:19:26.078Z"
+  },
+  "react_no.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T18:11:27.004Z"
+  },
+  "react_nod.vrma": {
+    "rating": "Keep",
+    "note": "face front",
+    "updated": "2026-12-13T18:11:32.034Z"
+  },
+  "react_tilt.vrma": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:34:31.933Z"
+  },
+  "react_unwind.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:19:42.634Z"
+  },
+  "react_volunteer.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:35:16.592Z"
+  },
+  "sit_down.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:53:33.959Z"
+  },
+  "sit_up.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:53:38.854Z"
+  },
+  "start_1standUp.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:35:31.439Z"
+  },
+  "start_2turnAround.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:35:33.707Z"
+  },
+  "wave_fast.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T18:14:02.781Z"
+  },
+  "Music_sway_120_bpm": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:36:07.590Z"
+  },
+  "neutral": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:36:10.707Z"
+  },
+  "blink": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:36:14.023Z"
+  },
+  "blinkLeft": {
+    "rating": "Keep",
+    "note": "that eye is not closed?",
+    "updated": "2026-12-13T18:14:24.757Z"
+  },
+  "blinkRight": {
+    "rating": "Keep",
+    "note": "that eye is not closed?",
+    "updated": "2026-12-13T18:14:26.945Z"
+  },
+  "hikariPout": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:37:00.686Z"
+  },
+  "hikariDrowsy": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:05.311Z"
+  },
+  "hikariShy": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:20:37.759Z"
+  },
+  "hikariSmile": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:30.239Z"
+  },
+  "hikariLaugh": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:33.571Z"
+  },
+  "hikariWink": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:35.954Z"
+  },
+  "hikariSurprise": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:40.258Z"
+  },
+  "hikariShock": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:42.404Z"
+  },
+  "hikariGlare": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:37:44.552Z"
+  },
+  "hikariWorry": {
+    "rating": "Remove",
+    "note": "",
+    "updated": "2026-12-13T16:37:58.639Z"
+  },
+  "hikariSmug": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:38:01.093Z"
+  },
+  "hikariCalm": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T16:38:07.804Z"
+  },
+  "react_right.vrma": {
+    "rating": "Keep",
+    "note": "",
+    "updated": "2026-12-13T19:19:32.451Z"
+  },
+  "round2idea01": {
+    "rating": "",
+    "note": "Unselected",
+    "updated": "2026-12-13T19:49:49.875Z"
+  },
+  "round2idea04": {
+    "rating": "",
+    "note": "Unselected",
+    "updated": "2026-12-13T19:49:46.023Z"
+  }
+}

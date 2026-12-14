@@ -1,3 +1,4 @@
+import {readMotions,writeMotion} from './motion-store.js';
 import { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -420,6 +421,10 @@ ipcMain.handle('audio:end-reply', async (event, sessionId) => {
   await getReplyVolumeService().end(sessionId);
 });
 
+ipcMain.handle('studio:motions',(event,change)=>{
+  if(event.sender!==mainWindow?.webContents)throw Error('Invalid window')
+  return change?writeMotion(change):readMotions()
+})
 ipcMain.handle('get-window-position', () => {
   if (!mainWindow) return { x: 0, y: 0 };
   const position = mainWindow.getPosition();

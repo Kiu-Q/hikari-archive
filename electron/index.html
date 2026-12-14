@@ -685,20 +685,32 @@
                             <label class="anim-checkbox-item"><input type="checkbox" id="anim-history_panel" checked> History panel</label>
                         </div>
                     </div>
-                    <h3 class="settings-section-title">Idle animations</h3>
+                    <h3 class="settings-section-title">Motion previews</h3>
                     <div class="anim-category">
-                        <div class="anim-checkbox-grid">
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_airplane" checked> Airplane</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_look" checked> Look</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_loop" checked> Idle Loop</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_shoot" checked> Shoot</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_sit" checked> Sit</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_sport" checked> Sport</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_stretch" checked> Stretch</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_vSign" checked> V-Sign</label>
-                            <label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_walk" checked> Walk</label>
-                        </div>
+                        <select id="gesturePreview" class="settings-text-input" aria-label="Preview a conversation gesture">
+                            <option value="">Preview a gesture…</option>
+                        </select>
                     </div>
+                    <h3 class="settings-section-title">Facial expressions</h3>
+                    <select id="facePreview" class="settings-text-input" aria-label="Preview facial expression">
+                        <option value="">Preview an expression…</option>
+                    </select>
+                    <h3 class="settings-section-title is-spaced">Motion choices</h3>
+                    <p>Idle picks random actions. AI picks gestures during replies. Idle draws one of the selected faces. Use ⌘-click for multiple choices. AI replies choose their own expression. Walk and floor sit run as full sequences after speech.</p>
+                    <label><input type="checkbox" id="moveGlance"> Glance after dragging or walking</label><table id="motionOptions" style="width:100%;font-size:12px;text-align:left;border-spacing:3px 6px"><thead><tr><th>Motion</th><th>Idle</th><th>AI</th><th>Idle faces</th></tr></thead></table>
+                    <details><summary>Global motion switches</summary><div class="anim-checkbox-grid">
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_loop" checked> Standing loop</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_sit" checked> Floor sit</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_walk" checked> Walk</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_vSign" checked> V-sign</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-idle_pantograph" checked> Hands by cap</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_nod" checked> Nod</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_no" checked> Shake head</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_glance" checked> Glance left</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_right" checked> Glance right</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_unwind" checked> Sleepy</label>
+<label class="anim-checkbox-item"><input type="checkbox" id="anim-react_volunteer" checked> Raise hand</label>
+</div></details>
                 </div>
             </section>
 

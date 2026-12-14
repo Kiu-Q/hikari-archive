@@ -52,7 +52,7 @@ test('awareness rejects invalid and oversized dialogue', () => {
 
 test('awareness command construction passes Japanese dialogue', async () => {
   for (const reply of [
-    '{"reply":true,"text":"いい感じだね。"}',
+    '{"reply":true,"text":"いい感じだね。","translation":"幾好喎"}',
     '{"react":true,"text":"じゅんちょうだね。"}'
   ]) {
     let commandInput;
@@ -76,6 +76,7 @@ test('awareness command construction passes Japanese dialogue', async () => {
     });
 
     assert.equal(commandInput.text, JSON.parse(reply).text);
+    assert.equal(commandInput.translation, JSON.parse(reply).translation);
   }
 });
 

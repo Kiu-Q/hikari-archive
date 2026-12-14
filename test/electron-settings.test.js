@@ -1,3 +1,4 @@
+import { gestures } from '../electron/gesture-policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -31,7 +32,7 @@ function harness(saved = {}, { browser = false } = {}) {
     });
   }
   const context = vm.createContext({
-    THREE, ATTENTION_CONFIG, VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES, EYE_FOLLOW_STORAGE_KEY: 'electron_eye_follow_degrees',
+    THREE, gestures, ATTENTION_CONFIG, VRMA_FILE_NAMES, IDLE_VRMA_FILE_NAMES, EYE_FOLLOW_STORAGE_KEY: 'electron_eye_follow_degrees',
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     document: { getElementById: id => elements.get(id), addEventListener() {} },
     window: { electronAPI: browser ? undefined : {}, _internalLipSync: { setSpeakingSpeed: speed => speeds.push(speed) } },
@@ -111,7 +112,7 @@ test('speaking speed saves and restores, including edits before the speech syste
   assert.equal(h.elements.get('speakingSpeedValue').textContent, '0.7x');
 });
 
-test('Electron settings list exactly the real idle VRMA assets', () => {
+test('Electron settings list the idle and conversation VRMA assets', () => {
   const files = readdirSync(new URL('../electron/assets/VRMA/', import.meta.url)).filter(file => file.endsWith('.vrma')).sort();
   assert.deepEqual([...VRMA_FILE_NAMES].sort(), files);
   const h = harness();
@@ -122,7 +123,7 @@ test('Electron settings list exactly the real idle VRMA assets', () => {
   assert.deepEqual(checkboxKeys.sort(), toggleKeys.sort());
   const idleFiles = files.filter(file => file.startsWith('idle'));
   assert.deepEqual([...IDLE_VRMA_FILE_NAMES].sort(), idleFiles);
-  assert.deepEqual(toggleKeys.filter(key => !interactionKeys.includes(key)).map(key => `${key}.vrma`).sort(), idleFiles);
+  assert.deepEqual(toggleKeys.filter(key => !interactionKeys.includes(key)).map(key => `${key}.vrma`).sort(), [...idleFiles, ...Object.keys(gestures)].sort());
 });
 
 test('each idle VRMA toggle persists, restores, and controls its file independently', () => {
@@ -171,7 +172,7 @@ test('Sit and Walk preserve legacy preferences and use the renamed toggle after 
 });
 
 test('removed non-idle file settings cannot disable startup or other automatic clips', () => {
-  const nonIdleFiles = VRMA_FILE_NAMES.filter(file => !file.startsWith('idle'));
+  const nonIdleFiles = VRMA_FILE_NAMES.filter(file => !file.startsWith('idle') && !Object.hasOwn(gestures, file));
   const saved = Object.fromEntries(nonIdleFiles.map(file => [file.replace(/\.vrma$/, ''), false]));
   const h = harness({ animation_settings: JSON.stringify(saved) });
   for (const file of nonIdleFiles) {
@@ -207,6 +208,7 @@ test('drag and history reaction toggles restore saved values and can be re-enabl
 test('disabling Drag keeps window dragging functional while skipping hang animation and reaction', async () => {
   const h = harness({ animation_settings: JSON.stringify({ drag: false }) });
   const listeners = {}, poses = [], states = [], reactions = [];
+  h.context.window.addEventListener = (name, handler) => { listeners[name] = handler; };
   let idleReturns = 0;
   h.context.document.addEventListener = (name, handler) => { listeners[name] = handler; };
   h.context.document.querySelector = () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 450 }) });
@@ -334,9 +336,9 @@ test('disabled animations are blocked before loading, and idle-loop opt-out paus
   h.context.window.isAnimationUrlEnabled = url => vm.runInContext(`isAnimationUrlEnabled(${JSON.stringify(url)})`, h.context);
   h.context.window.isAnimationEnabled = key => vm.runInContext(`isAnimationEnabled(${JSON.stringify(key)})`, h.context);
   vm.runInContext(section('    async function startSmoothTransition(', '    function blendToAnimation('), h.context);
-  h.toggle('anim-idle_airplane', false);
-  assert.equal(await vm.runInContext("startSmoothTransition('idle_airplane.vrma')", h.context), null);
-  assert.equal(await vm.runInContext("prepareSpeakingAnimation('idle_airplane.vrma')", h.context), null);
+  h.toggle('anim-react_nod', false);
+  assert.equal(await vm.runInContext("startSmoothTransition('react_nod.vrma')", h.context), null);
+  assert.equal(await vm.runInContext("prepareSpeakingAnimation('react_nod.vrma')", h.context), null);
   assert.equal(loads, 0);
   vm.runInContext(section('    async function loadIdleLoop(', '    async function loadVRMA('), h.context);
   h.toggle('anim-idle_loop', false);

@@ -10,14 +10,14 @@ function model() {
 }
 const signal = (now, intervalMs = 500) => ({ active: true, updatedAt: now,
   lastBeatAt: Math.floor(now / intervalMs) * intervalMs, intervalMs, beat: 8 + Math.floor(now / intervalMs) });
-test('wider six-degree sway only affects spine and chest, restoring the original pose exactly', () => {
+test('gentle sway only affects spine and chest, restoring the original pose exactly', () => {
   const { bones, vrm } = model();
   const bases = Object.fromEntries(Object.entries(bones).map(([name, bone]) => [name, bone.quaternion.clone()]));
   const sway = new MusicSway();
-  assert.equal(sway.maxAngle, 6 * Math.PI / 180);
+  assert.equal(sway.maxAngle, 3.4 * Math.PI / 180);
   for (let now = 0; now < 2000; now += 16) {
     sway.restore(); sway.update(vrm, signal(now), { enabled: true, now });
-    assert.ok(bones.spine.quaternion.angleTo(bases.spine) + bones.chest.quaternion.angleTo(bases.chest) <= 6 * Math.PI / 180 + .00001);
+    assert.ok(bones.spine.quaternion.angleTo(bases.spine) + bones.chest.quaternion.angleTo(bases.chest) <= 3.4 * Math.PI / 180 + .00001);
     assert.ok(bones.head.quaternion.equals(bases.head)); assert.ok(bones.hips.quaternion.equals(bases.hips));
   }
   assert.ok(bones.chest.quaternion.angleTo(bases.chest) > .01);

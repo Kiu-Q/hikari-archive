@@ -1,3 +1,4 @@
+import {motions,option as motionOption,simple,pickIdleFace,idleWeight} from '../electron/motion-options.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -9,7 +10,7 @@ const source = readFileSync(new URL('../electron/app.js', import.meta.url), 'utf
 function harness({ dragEnabled = true } = {}) {
   const face = new Object3D(); face.angry = 0;
   const values = new Map();
-  const context = vm.createContext({
+  const context = vm.createContext({motions,motionOption,simple,pickIdleFace,idleWeight,pairedBlink:false,glanceAfterMove(){},idleClips:new WeakSet(),isSitAnimationActive:false,
     currentVrm: { expressionManager: { setValue(name, value) {
       values.set(name, value); if (name === 'angry') face.angry = value;
     } } },
@@ -26,7 +27,7 @@ function harness({ dragEnabled = true } = {}) {
   return { context, face, values };
 }
 
-test('dragging holds the touch shy expression through release and facial animation tracks until speech', () => {
+test('dragging holds shy against animation tracks only until release', () => {
   const { context, face, values } = harness();
   const mixer = new AnimationMixer(face);
   mixer.clipAction(new AnimationClip('hang-and-idle-face', 1,
@@ -41,9 +42,9 @@ test('dragging holds the touch shy expression through release and facial animati
     assert.ok(face.angry < 1, 'the animation can overwrite the face');
     context.updateDragExpression();
     context.resetExpressionToNeutral(); // Late idle/previous-reply cleanup.
-    assert.equal(face.angry, 1);
-    assert.equal(context.activeFacialExpression, 'shy');
-    assert.equal(context.blinkSystemEnabled, false);
+    assert.equal(face.angry, frame < 30 ? 1 : 0);
+    assert.equal(context.activeFacialExpression, frame < 30 ? "shy" : null);
+    assert.equal(context.blinkSystemEnabled, frame >= 30);
   }
   assert.equal(context.isWindowDragging, false);
   context.releaseDragExpression();
@@ -153,3 +154,36 @@ test('random or selected idle clips are registered for neutral expression cleanu
   context.updateIdleExpression();
   assert.equal(face.angry, 0);
 });
+
+test('idle choice survives return to paused standing sway before easing to neutral',()=>{
+ const {context:c,values}=harness()
+ let now=0
+ c.performance={now:()=>now}
+ const pose={idlePair:{face:'smug'}},base={}
+ c.idleExpressionClips.add(pose)
+ c.idleClips.add(base)
+ c.currentAction={getClip:()=>pose}
+ c.updateIdleExpression()
+ now=90;c.updateIdleExpression();assert.equal(values.get("hikariSmug"),.5)
+ now=500;c.updateIdleExpression()
+ assert.equal(values.get('hikariSmug'),1)
+ c.currentAction={getClip:()=>base,time:0,paused:true}
+ for(const [ms,w] of [[500,1],[1250,1],[1475,.5],[1700,0]]){
+   now=ms;c.updateIdleExpression()
+   assert.equal(values.get('hikariSmug'),w)
+ }
+})
+test('same filename alone never activates idle face on a reply or manual action',()=>{
+ const {context:c,values}=harness()
+ const pose={motionFile:'idle_vSign.vrma'}
+ c.idleExpressionClips.add(pose)
+ c.currentAction={getClip:()=>pose}
+ c.updateIdleExpression()
+ assert.equal(values.get('hikariSmile'),0)
+})
+test('multiple faces are alternatives and legacy strings still load',()=>{
+ assert.equal(pickIdleFace('happy'),'happy')
+ assert.equal(pickIdleFace([]),'')
+ assert.equal(pickIdleFace(['happy','wink'],()=>0),'happy')
+ assert.equal(pickIdleFace(['happy','wink'],()=>.9),'wink')
+})

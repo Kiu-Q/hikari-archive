@@ -10,10 +10,9 @@ export const awarenessConfig = {
   },
 
   activity: {
-    // Short, deliberate bursts should still produce an observation while the
-    // pause keeps every individual key from becoming its own candidate.
-    typingPauseMs: 1500,
-    minimumTypingKeys: 3,
+    // Wait for a sustained typing session and a real pause.
+    typingPauseMs: 5500,
+    minimumTypingKeys: 24,
 
     scrollPauseMs: 800,
     minimumWheelEvents: 3,
@@ -51,15 +50,15 @@ export const awarenessConfig = {
 
   observation: {
     minimumCandidateIntervalMs: 4000,
-    minimumAgentAnalysisIntervalMs: 4000,
+    minimumAgentAnalysisIntervalMs: 9000,
     candidateMaxAgeMs: 10000
   },
 
   reaction: {
-    normalSpeechCooldownMs: 20000,
+    normalSpeechCooldownMs: 75000,
     importantSpeechCooldownMs: 15000,
 
-    normalBudgetCount: 6,
+    normalBudgetCount: 3,
     normalBudgetWindowMs: 10 * 60 * 1000
   },
 
