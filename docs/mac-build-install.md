@@ -13,3 +13,9 @@ The installer reads tracked files from the current working tree, including edits
 After validating the packaged bundle, the script asks the running Hikari to quit and replaces only `/Applications/Hikari.app`. A failed validation restores the previous app. Success removes the temporary build files and staging backup. Open Hikari again from Applications when done. An administrator may need to approve the install if Applications is not writable. Existing settings and model files are not removed.
 
 Provider credentials and custom voice or language models are separate runtime setup; they are not bundled or logged in automatically. An ad-hoc rebuild may cause macOS to request Screen Recording or Accessibility permission again.
+
+If Electron's native rebuild previously failed in `CLTVersion()` with a
+`groupdict` error, use the latest installer. It reads the Apple toolchain
+version from structured receipts or the modern active SDK, and adjusts only
+the temporary npm copy of Electron's version probe. It does not change your
+selected Xcode or update system tools.

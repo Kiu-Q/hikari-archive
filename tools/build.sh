@@ -241,6 +241,9 @@ main() {
     GIT_CONFIG_VALUE_0=ssh://git@github.com/ \
     GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_1=git@github.com: \
     npm ci --include=dev --ignore-scripts=false
+  # The pinned Electron fork assumes an English install history and legacy CLT
+  # receipts. Fix its version probe only inside this temporary build checkout.
+  python3.11 "$PWD/tools/prepare-macos-gyp.py" "$PWD"
   VERSION=$(node -p 'require("./package.json").version')
   say "Packaging Hikari $VERSION ($ARCH)"
   npm run package -- --platform=darwin "--arch=$ARCH"
